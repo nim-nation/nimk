@@ -5,7 +5,7 @@
 | Responsibility | nimk | pnak |
 |---|---|---|
 | Edit/read `<pkg>.nimk` | yes | no |
-| Render `<pkg>.nimble` | yes (on demand) | reads |
+| Render `<pkg>.nimble` | yes (on demand, or `nimk nimble`) | reads |
 | Resolve the closure | only through pnak | yes |
 | Clone/update `deps/` | no | yes |
 | Write `nimony.paths` | no | yes |
@@ -19,6 +19,10 @@ the rendered `.nimble`.
 Because only `<pkg>.nimk` is committed, CI and a fresh clone have no manifest
 for pnak until `ci/bootstrap-nimble.sh` renders it; the shared workflow runs
 that script through `pre-fetch-cmd` before `pnak fetch`.
+
+Rendering is pure text: `nimk nimble` needs no toolchain, no nifler and no
+network, so it also works in a fresh clone. `--dry-run` never writes the
+rendered file and never starts a process.
 
 `nimk lock` runs `pnak pin` on the rendered `.nimble`, reads the generated
 `pnak.nif`, writes `nimk.lock.nimble` and removes the NIF and the rendered

@@ -24,3 +24,7 @@
 - `<pkg>.nimk` accepts every nimble statement and copies it verbatim. `name`
   and `compiler` are nimk-only and are stripped from the rendered `.nimble`;
   new package configuration goes there, not into a new file.
+- `nimk nimble` and `nimk init` must run without a toolchain: rendering is
+  text, not a pnak call. Keep them out of the toolchain resolution list.
+- `--dry-run` writes nothing and starts no process (`exposeNimble` is skipped,
+  `runProcess` returns early). The fake-pnak test asserts both.

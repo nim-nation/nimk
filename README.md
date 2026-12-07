@@ -1,7 +1,7 @@
 # nimk
 
 `nimk`, the pnak-first CLI for Nimony projects. This is the local checkout of
-`nimkeep/nimk`; the remote is not configured yet.
+`nim-nation/nimk` until the `nimkeep` org exists.
 
 `nimk` never clones or installs dependencies itself. It edits `<pkg>.nimk`
 (Nim syntax, parsed by nifler and read through lattice), renders the
@@ -20,8 +20,7 @@ Afterwards `nimk nimble` keeps the rendered `nimk.nimble` in place; the file is
 generated and gitignored.
 
 `pnak fetch` needs `nifler` next to `pnak`; both come from the Nimony
-toolchain (`hastur build all`). The only dependency is `lattice`; the repository
-has no remote yet.
+toolchain (`hastur build all`). The only dependency is `lattice` v0.1.0.
 
 ## Commands
 
@@ -34,6 +33,7 @@ nimk install                      # fetch from nimk.lock.nimble when present
 nimk nimble                       # keep the generated .nimble on disk
 nimk lock [--check]               # write/verify nimk.lock.nimble
 nimk skills list|install|remove|verify|update
+nimk nimble                       # write the generated .nimble
 nimk doctor
 nimk config
 ```
@@ -81,5 +81,7 @@ the manifest and, in pnak 0.1.0, drops the project's `srcDir` from
 ./ci/check.sh     # nimony check + tests
 ```
 
-Docs: [pnak-first](docs/pnak-first.md), [lock](docs/lock.md),
-[skills](docs/skills.md), [toolchain](docs/toolchain.md).
+Docs: [how-to](docs/how-to.md), [pnak-first](docs/pnak-first.md),
+[lock](docs/lock.md), [skills](docs/skills.md),
+[toolchain](docs/toolchain.md). An example project lives in
+[examples/hello](examples/hello).

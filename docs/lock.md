@@ -7,7 +7,8 @@ pnak fetch nimk.lock.nimble
 ```
 
 It carries the project's `srcDir` and pins every direct and transitive
-dependency to a commit. pnak's BFS lets the shallowest requirement win, so
+dependency to a commit. The project manifest may be `<pkg>.nimk`; the lock is
+built from its `requires` and never points at the rendered `.nimble`. pnak's BFS lets the shallowest requirement win, so
 listing the whole closure at depth 1 makes each pin authoritative.
 
 ```nim
@@ -32,6 +33,24 @@ package fail with `file not found`.
 (unless `--force`), and uses the generated `.nimble` lock instead. The
 upstream fix (read the sibling `.nimble`'s `srcDir` or add a `(srcDir …)` node)
 would let nimk use `pnak.nif` later; it is not a blocker.
+
+## Tags in the manifest
+
+A direct requirement can name a tag:
+
+```nim
+requires "https://github.com/nim-nation/lattice#v0.1.0"
+```
+
+`pnak` 0.1.0 resolves it correctly but prints
+
+```text
+warning: refs/tags/v0.1.0 <object> is not a commit!
+```
+
+because it reads the tag object instead of dereferencing it. It is noise, not
+a failure: the checkout lands on the tagged commit and `nimk lock` pins that
+commit, so the lock never carries a tag.
 
 ## `--check`
 
