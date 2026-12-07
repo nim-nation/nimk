@@ -16,6 +16,10 @@
 fetch` on a `.nimble` rendered for that call (removed afterwards). `nimk
 install` runs `pnak fetch` on `nimk.lock.nimble` when it exists, otherwise on
 the rendered `.nimble`.
+Because only `<pkg>.nimk` is committed, CI and a fresh clone have no manifest
+for pnak until `ci/bootstrap-nimble.sh` renders it; the shared workflow runs
+that script through `pre-fetch-cmd` before `pnak fetch`.
+
 `nimk lock` runs `pnak pin` on the rendered `.nimble`, reads the generated
 `pnak.nif`, writes `nimk.lock.nimble` and removes the NIF and the rendered
 `.nimble`.
