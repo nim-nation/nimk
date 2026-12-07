@@ -63,7 +63,6 @@ proc addAsgn(m: var Manifest; key, value: string) =
   of "description": m.description = value
   of "license": m.license = value
   of "srcDir": m.srcDir = value
-  of "binDir": m.srcDir = value
   of "compiler": m.compiler = value
   else: discard
 

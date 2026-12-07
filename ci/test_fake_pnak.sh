@@ -73,6 +73,18 @@ NIMK_TOOLCHAIN="$tc" "$nimk" install >/dev/null
 grep -q 'app.nimble' "$log" || { echo "FAIL: nimk did not hand .nimble to pnak"; exit 1; }
 [ ! -f app.nimble ] || { echo "FAIL: generated .nimble was left behind"; exit 1; }
 
+# --dry-run writes nothing and never runs pnak.
+calls=$(wc -l < "$log")
+NIMK_TOOLCHAIN="$tc" "$nimk" install --dry-run >/dev/null
+[ ! -f app.nimble ] || { echo "FAIL: --dry-run wrote the .nimble"; exit 1; }
+[ "$(wc -l < "$log")" = "$calls" ] || { echo "FAIL: --dry-run ran pnak"; exit 1; }
+
+# Rendering is pure text: no toolchain, no nifler.
+env -u NIMK_TOOLCHAIN PATH=/usr/bin:/bin "$nimk" nimble >/dev/null ||
+  { echo "FAIL: nimble needs a toolchain"; exit 1; }
+[ -f app.nimble ] || { echo "FAIL: nimble did not write the file"; exit 1; }
+rm -f app.nimble
+
 NIMK_TOOLCHAIN="$tc" "$nimk" nimble >/dev/null
 [ -f app.nimble ] || { echo "FAIL: nimk nimble did not write the file"; exit 1; }
 grep -q 'compiler =' app.nimble && { echo "FAIL: nimk-only key leaked into .nimble"; exit 1; }

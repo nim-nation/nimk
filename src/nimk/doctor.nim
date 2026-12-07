@@ -56,7 +56,7 @@ proc doctorLines*(root: string; cfg: Config;
           else:
             result.add "nimble: stale on disk (nimk still renders on demand)"
     else:
-      result.add "manifest: " & $mf.error(userError("invalid"))
+      result.add "manifest: " & m.get("") & " (" & $mf.error(userError("invalid")) & ")"
   else:
     result.add "manifest: " & $m.error(userError("missing"))
   if fileExists(root / "pnak.nif"):

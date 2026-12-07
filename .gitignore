@@ -4,6 +4,9 @@ nimcache/
 nimcache_*/
 *.nif
 
+# the example is a project: pnak writes this when you try it
+examples/*/nimony.paths
+
 # <pkg>.nimble is generated from <pkg>.nimk
 *.nimble
 !nimk.lock.nimble

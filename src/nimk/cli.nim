@@ -219,10 +219,11 @@ proc doFetch(ctx: Context; manifestPath: string;
       return err(prepared.error(userError("cannot prepare manifest")))
     prep = prepared.get(PreparedManifest())
     source = prep.source
-    let exposed = exposeNimble(prep)
-    if exposed.isErr:
-      return err(exposed.error(userError("cannot prepare .nimble")))
     target = prep.nimble
+    if not ctx.opts.dryRun:
+      let exposed = exposeNimble(prep)
+      if exposed.isErr:
+        return err(exposed.error(userError("cannot prepare .nimble")))
   var args: seq[string] = @["fetch"]
   if target.len > 0:
     args.add target
@@ -250,9 +251,10 @@ proc doLock(ctx: Context; manifestPath: string; checkOnly: bool;
   let nif = ctx.root / "pnak.nif"
   if fileExists(nif) and not ctx.opts.force:
     return err(userError("pnak.nif exists; remove it or use --force (it would override the manifest)"))
-  let exposed = exposeNimble(pm)
-  if exposed.isErr:
-    return err(exposed.error(userError("cannot prepare .nimble")))
+  if not ctx.opts.dryRun:
+    let exposed = exposeNimble(pm)
+    if exposed.isErr:
+      return err(exposed.error(userError("cannot prepare .nimble")))
   var args: seq[string] = @["pin", pm.nimble]
   pnakCommon(ctx, args)
   let run = runPnak(ctx, args, r)
@@ -451,6 +453,9 @@ proc cmdRemove(ctx: Context; r: var Reporter): Result[string, NimkError] =
   if ctx.opts.dryRun:
     r.info("would remove " & name)
     return ok("{\"package\":" & jstr(name) & ",\"dryRun\":true}")
+  let noNif = checkNoPnakNif(ctx, "remove")
+  if noNif.isErr:
+    return err(noNif.error(userError("cannot remove")))
   let mpath = findManifest(ctx.root)
   if mpath.isErr:
     return err(mpath.error(userError("cannot remove")))
@@ -511,7 +516,7 @@ proc cmdInstall(ctx: Context; r: var Reporter): Result[string, NimkError] =
         let skills = installSkillsFor(ctx, name, ctx.opts.force, r)
         if skills.isErr:
           return err(skills.error(conflictError("skills failed for " & name)))
-  result = ok("{\"manifest\":" & jstr(target) & ",\"lock\":" &
+  result = ok("{\"manifest\":" & jstr(mpath.get("")) & ",\"lock\":" &
               jbool(usingLock) & "}")
 
 proc cmdLock(ctx: Context; r: var Reporter): Result[string, NimkError] =
@@ -763,17 +768,18 @@ proc helpText(): string =
   result.add "usage: nimk <command> [options]\n\n"
   result.add "commands:\n"
   result.add "  init                         create <pkg>.nimk if missing\n"
+  result.add "  nimble                       write the generated <pkg>.nimble\n"
   result.add "  add <git-url|path> [--link]  add a dependency and run pnak fetch\n"
   result.add "  remove <name>                remove a dependency\n"
   result.add "  install                      fetch dependencies (lock if present)\n"
   result.add "  lock [--check]               write/verify nimk.lock.nimble\n"
   result.add "  skills list|install|remove|verify|update\n"
-  result.add "  nimble                       write the generated <pkg>.nimble\n"
   result.add "  doctor                       toolchain and project diagnostics\n"
   result.add "  config                       show the effective configuration\n"
   result.add "  version                      print the version\n\n"
   result.add "options: --json --quiet --yes --no-skills --skills --force\n"
-  result.add "         --dry-run --offline --deep --jobs N --deps-dir DIR\n"
+  result.add "         --dry-run --offline --deep --link --check\n"
+  result.add "         --jobs N --deps-dir DIR\n"
 
 proc dispatch(ctx: Context; r: var Reporter): Result[string, NimkError] =
   case r.command
@@ -822,8 +828,11 @@ proc run*(args: seq[string]): int =
     return e.exitCode
   var ctx = Context(root: root, cfg: cfg.get(default(Config)), opts: p.opts,
                     tc: err(toolError("not resolved")))
+  # Rendering the .nimble is pure text: it must work before any toolchain
+  # exists (CI, fresh clones, machines with only pnak on PATH).
   if p.command != "help" and p.command != "version" and p.command != "init" and
-      p.command != "config" and p.command != "skills":
+      p.command != "nimble" and p.command != "config" and
+      p.command != "skills":
     ctx.tc = resolveToolchain()
     if ctx.tc.isOk and p.command != "doctor":
       let v = checkPnakVersion(ctx.tc.get(Toolchain()))

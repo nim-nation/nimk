@@ -37,6 +37,7 @@ requires "nim >= 0.6.5"
 requires "https://github.com/nim-nation/lattice"
 
 bin = @["app"]
+binDir = "bin"
 
 task hello, "say hi", "echo hi"
 """
@@ -62,10 +63,12 @@ check(rendered.isOk, "render nimble")
 let body = rendered.get("")
 check(body.startsWith("# Generated from app.nimk"), "header")
 check(body.contains("bin = @[\"app\"]"), "bin passes through")
+check(body.contains("binDir = \"bin\""), "binDir is not mistaken for the name key")
 check(body.contains("task hello"), "task passes through")
 check(body.contains("requires \"https://github.com/nim-nation/lattice\""), "requires")
 check(not body.contains("compiler ="), "compiler stripped")
 check(not body.contains("\nname ="), "name stripped")
+check(body.endsWith("\n") and not body.endsWith("\n\n"), "one trailing newline")
 
 # prepareManifest parses but writes nothing.
 let prep = prepareManifest(src)
@@ -105,6 +108,30 @@ let written = writeNimble(src)
 check(written.isOk, "write nimble")
 check(fileExists(written.get("")), "written file")
 check(slurp(written.get("")).contains("bin = @[\"app\"]"), "written content")
+
+# Editing a .nimk is the same text edit as a .nimble.
+check(appendRequire(src, "https://example.com/extra").get(false), "appendRequire")
+let afterAdd = parseNimk(src)
+check(afterAdd.isOk and afterAdd.get(default(Manifest)).requires.len == 2, "requires after add")
+check(renderNimble(src).get("").contains("https://example.com/extra"), "render after add")
+check(removeRequire(src, "extra").get(false), "removeRequire")
+check(parseNimk(src).get(default(Manifest)).requires.len == 1, "requires after remove")
+
+# A plain nimble would not care, but the compiler key must default to empty so
+# doctor can fall back to "nimony" instead of inventing a value.
+let plain = tmp / "plain.nimk"
+try:
+  writeFile(plain, "version = \"0.1.0\"\n")
+except:
+  raiseAssert("write plain")
+check(parseNimk(plain).get(default(Manifest)).compiler == "", "compiler defaults to empty")
+
+# The documented example has to stay valid.
+let example = "examples/hello/hello.nimk"
+check(fileExists(example), "example exists")
+let ex = parseNimk(example)
+check(ex.isOk, "example parses")
+check(renderNimble(example).get("").contains("srcDir = \"src\""), "example renders")
 
 try:
   removeDir(path(tmp))
