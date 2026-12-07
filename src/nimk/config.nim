@@ -15,24 +15,23 @@ type
     skillsAuto*: bool
     tokenFile*: string
 
-proc skillsDirsFromEnv(): seq[string] =
-  ## `.agents/skills` is the destination. `NIMK_SKILLS_DIRS` (colon separated)
-  ## exists for the rare project that also needs a shared or vendored dir.
+const DefaultSkillsDir* = ".agents/skills"
+
+func skillsDirsFrom*(raw: string): seq[string] =
+  ## Parse `NIMK_SKILLS_DIRS` (colon separated). Empty or blank falls back to
+  ## the default destination, so a stray separator cannot disable skills.
   result = @[]
-  let raw = getEnv("NIMK_SKILLS_DIRS")
-  if raw.len == 0:
-    return @[".agents/skills"]
   for part in raw.split(':'):
     let p = part.strip
     if p.len > 0:
       result.add p
   if result.len == 0:
-    result = @[".agents/skills"]
+    result = @[DefaultSkillsDir]
 
 proc defaultConfig*(): Config =
   Config(registry: "", defaultBackend: "pnak",
-         skillsDirs: skillsDirsFromEnv(), skillsAuto: false,
-         tokenFile: "~/.config/nimk/token")
+         skillsDirs: skillsDirsFrom(getEnv("NIMK_SKILLS_DIRS")),
+         skillsAuto: false, tokenFile: "~/.config/nimk/token")
 
 proc configHome*(): string =
   let xdg = getEnv("XDG_CONFIG_HOME")
