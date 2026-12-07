@@ -222,6 +222,9 @@ func renderNimbleText*(source: string; text: string): string =
       continue
     result.add line
     result.add "\n"
+  while result.len > 0 and result[result.len - 1] == '\n':
+    result.setLen(result.len - 1)
+  result.add '\n'
 
 proc renderNimble*(nimkPath: string): Result[string, NimkError] =
   var text = ""

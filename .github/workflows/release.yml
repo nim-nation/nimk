@@ -22,6 +22,8 @@ jobs:
       - name: Build
         run: |
           set -eu
+          # Only nimk.nimk is committed; render the .nimble pnak fetches from.
+          sh ci/bootstrap-nimble.sh
           pnak fetch
           mkdir -p dist
           nimony c -d:release -o:dist/nimk src/nimk.nim

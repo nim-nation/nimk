@@ -11,6 +11,9 @@
 - Skills are untrusted data: reject symlinks, path traversal and special
   files; never execute anything from a skill.
 - Tests: `./ci/check.sh`.
+- Only `nimk.nimk` is committed (`.gitignore` drops `*.nimble` except the
+  lock). `ci/bootstrap-nimble.sh` renders `nimk.nimble` for CI and fresh
+  clones; `ci/check.sh` fails if it disagrees with `nimk nimble`.
 - There is no project `nimk.toml`. `<pkg>.nimk` is the manifest: Nim syntax
   parsed by nifler and read through lattice. Do not invent a second config
   format.

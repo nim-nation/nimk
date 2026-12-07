@@ -11,4 +11,6 @@ jobs:
     with:
       package: nimk
       ref: ${{ vars.NIMONY_REF }}
+      # nimk keeps only nimk.nimk on disk; pnak needs the rendered .nimble.
+      pre-fetch-cmd: ci/bootstrap-nimble.sh
       test-cmd: ''

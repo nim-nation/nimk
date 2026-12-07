@@ -11,9 +11,13 @@
 ## Build
 
 ```sh
+sh ci/bootstrap-nimble.sh   # only nimk.nimk is committed; pnak reads a .nimble
 pnak fetch
 nimony c -d:release -o:bin/nimk src/nimk.nim
 ```
+
+Afterwards `nimk nimble` keeps the rendered `nimk.nimble` in place; the file is
+generated and gitignored.
 
 `pnak fetch` needs `nifler` next to `pnak`; both come from the Nimony
 toolchain (`hastur build all`). The only dependency is `lattice`; the repository
