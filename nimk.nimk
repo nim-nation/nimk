@@ -1,0 +1,9 @@
+version = "0.1.0"
+author = "nim-nation"
+description = "nimk - pnak-first CLI for Nimony projects"
+license = "MIT"
+srcDir = "src"
+compiler = "nimony"
+
+requires "nim >= 0.6.5"
+requires "https://github.com/nim-nation/lattice"

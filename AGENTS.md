@@ -1,0 +1,23 @@
+# nimk — agent notes
+
+- `nimk` is pnak-first: it edits `<pkg>.nimk`, renders `<pkg>.nimble` for
+  pnak, writes `nimk.lock.nimble` and calls `pnak`. It never runs
+  `git clone/fetch/checkout`; only `rev-parse` and `remote get-url` to record
+  commits.
+- No shell. `process.nim` uses `startProcess` with an argv array; never
+  `execCommand`/`execProcess` (its default includes `poEvalCommand`).
+- Do not generate `pnak.nif`: pnak 0.1.0 drops `srcDir` when fetching from it.
+  `nimk lock` uses `pnak pin` only as a resolver and deletes the NIF.
+- Skills are untrusted data: reject symlinks, path traversal and special
+  files; never execute anything from a skill.
+- Tests: `./ci/check.sh`.
+- There is no project `nimk.toml`. `<pkg>.nimk` is the manifest: Nim syntax
+  parsed by nifler and read through lattice. Do not invent a second config
+  format.
+- `<pkg>.nimk` is the only file kept on disk. `nimk` renders `<pkg>.nimble`
+  for each pnak call (`exposeNimble`/`cleanupNimble`: it removes the file or
+  restores the previous one) and `nimk nimble` writes it permanently. Never
+  hand the `.nimk` to pnak.
+- `<pkg>.nimk` accepts every nimble statement and copies it verbatim. `name`
+  and `compiler` are nimk-only and are stripped from the rendered `.nimble`;
+  new package configuration goes there, not into a new file.

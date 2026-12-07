@@ -1,0 +1,34 @@
+## Shared error value for nimk commands.
+
+type
+  ErrorKind* = enum
+    ekUser      ## bad input or project state
+    ekUsage     ## bad command line
+    ekTool      ## pnak/nimony/git failed
+    ekVerify    ## lock or hash drift
+    ekConflict  ## destination already exists with other content
+    ekInternal
+
+  NimkError* = object
+    kind*: ErrorKind
+    message*: string
+
+func fail*(kind: ErrorKind; message: string): NimkError =
+  NimkError(kind: kind, message: message)
+
+func userError*(message: string): NimkError = fail(ekUser, message)
+func usageError*(message: string): NimkError = fail(ekUsage, message)
+func toolError*(message: string): NimkError = fail(ekTool, message)
+func verifyError*(message: string): NimkError = fail(ekVerify, message)
+func conflictError*(message: string): NimkError = fail(ekConflict, message)
+
+func exitCode*(e: NimkError): int =
+  case e.kind
+  of ekUser: 1
+  of ekUsage: 2
+  of ekTool: 3
+  of ekVerify: 4
+  of ekConflict: 5
+  of ekInternal: 1
+
+func `$`*(e: NimkError): string = e.message

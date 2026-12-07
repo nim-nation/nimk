@@ -1,0 +1,14 @@
+name: ci
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: nim-nation/actions/.github/workflows/nimony-ci.yml@v1
+    with:
+      package: nimk
+      ref: ${{ vars.NIMONY_REF }}
+      test-cmd: ''

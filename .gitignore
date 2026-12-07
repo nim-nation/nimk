@@ -1,0 +1,9 @@
+deps/
+bin/
+nimcache/
+nimcache_*/
+*.nif
+
+# <pkg>.nimble is generated from <pkg>.nimk
+*.nimble
+!nimk.lock.nimble
