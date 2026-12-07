@@ -1,8 +1,8 @@
 ## Effective configuration.
 ##
-## There is no project TOML file. Per-package intent belongs to <pkg>.nimk
-## (not implemented yet). The CLI reads env overrides and defaults; the token
-## lives in the user config directory.
+## There is no project config file. Per-package intent belongs to <pkg>.nimk;
+## the CLI reads environment overrides (NIMK_TOOLCHAIN, NIMK_SKILLS_DIRS) and
+## defaults. The token lives in the user config directory.
 
 import std/[os, paths, dirs, envvars, result, strutils]
 import ./errors
@@ -15,9 +15,23 @@ type
     skillsAuto*: bool
     tokenFile*: string
 
-func defaultConfig*(): Config =
+proc skillsDirsFromEnv(): seq[string] =
+  ## `.agents/skills` is the destination. `NIMK_SKILLS_DIRS` (colon separated)
+  ## exists for the rare project that also needs a shared or vendored dir.
+  result = @[]
+  let raw = getEnv("NIMK_SKILLS_DIRS")
+  if raw.len == 0:
+    return @[".agents/skills"]
+  for part in raw.split(':'):
+    let p = part.strip
+    if p.len > 0:
+      result.add p
+  if result.len == 0:
+    result = @[".agents/skills"]
+
+proc defaultConfig*(): Config =
   Config(registry: "", defaultBackend: "pnak",
-         skillsDirs: @[".agents/skills"], skillsAuto: false,
+         skillsDirs: skillsDirsFromEnv(), skillsAuto: false,
          tokenFile: "~/.config/nimk/token")
 
 proc configHome*(): string =
