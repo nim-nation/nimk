@@ -1,8 +1,10 @@
 # How to
 
 Everything below assumes `pnak`, `nifler` and `nimony` from the Nimony
-toolchain are on `PATH` (or `NIMK_TOOLCHAIN` points at their directory). Only
-`nimk nimble`, `nimk init`, `nimk config` and `nimk skills` work without it.
+toolchain are on `PATH` (or `NIMK_TOOLCHAIN` points at their directory).
+`nimk nimble`, `nimk init`, `nimk config`, `nimk skills` and tasks from a
+`.nimble` work without it. Tasks from a `.nimk` still need `nifler` to parse
+the manifest, but not `pnak` or `nimony`.
 
 ## Start a project
 
@@ -44,13 +46,73 @@ fails, the manifest is restored byte for byte.
 
 ## Build and run
 
-```sh
-nimk install             # pnak fetch from nimk.lock.nimble when present
-nimony c -r src/app.nim  # nimony.paths already points at src and deps/*/src
+Declare the programs and where they go:
+
+```nim
+srcDir = "src"
+bin = @["app"]
+binDir = "bin"        # optional; bin/ is the default
+backend = "c"         # optional; c (default), l, n, w or j
 ```
+
+Then:
+
+```sh
+nimk install                     # pnak fetch from nimk.lock.nimble when present
+nimk build                       # compile every declared bin
+nimk build app --release         # only app, with -d:release
+nimk run                         # build and run the single declared bin
+nimk run app -- --flag value     # arguments after -- belong to the program
+nimk run --json app -- --flag value
+```
+
+`nimk build` invokes `nimony <backend> <srcDir>/<bin>.nim -o:<binDir>/<bin>`
+with an argv array, so it works without a shell. In `build`, compiler options
+go to nimony whether they appear before or after `--`: `nimk build app
+-d:danger` passes `-d:danger` to nimony. In `run`, what follows `--` is the
+program's argv, not nimony's. Option values must be attached (`-p:src`, not
+`-p src`). nimk appends the final `-o:<binDir>/<bin>` and rejects `-r`,
+`--run` (including valued forms), `-o:` and `--out:` so compilation cannot run
+the program or redirect the artifact. Library app types (`--app:lib` and
+`--app:staticlib`) are rejected because they do not produce the promised
+executable. A compiler that exits zero without creating the expected artifact
+is still a build failure. `j` produces `.js` and `w` produces `.wasm` via
+`nimk build`; `nimk run` accepts only `c`, `l` and `n`. `run` with several bins
+and no name is an error; `build` with no name builds all of them.
 
 A bare `pnak fetch` needs a `.nimble` to read, so in a `<pkg>.nimk`-only
 project run `nimk install` (or render one first with `nimk nimble`).
+
+## Tasks
+
+`nimk task` lists the tasks in the manifest and runs one by name. It needs
+neither pnak nor nimony; a `.nimk` manifest still needs `nifler` to be parsed:
+
+```nim
+task greet, "saluda", "echo hola"
+task test, "pruebas":
+  exec "nimony c -r tests/test_app.nim"
+task shout, "grita":
+  echo "a", "b"
+```
+
+```sh
+nimk task                   # list names and descriptions
+nimk task greet             # runs: echo hola
+nimk task greet extra       # appends the extra argv
+nimk task test -- --verbose # appends after the declared argv
+```
+
+Only a single literal `exec "..."` or `echo "..."` body is supported. The
+command is split into argv (not run through a shell) and `echo` prints its
+literals back to back, as Nim does. Bodies with several statements, `discard`,
+control flow or expressions such as `exec "echo " & name` are reported as
+unsupported rather than evaluated. Tasks never need `nimony` or `pnak`, and
+`nimk run` never selects a task: `run` means a declared binary.
+
+`build`, `run` and `task` accept `--dry-run`. It does not start the compiler,
+binary or task command and does not write build outputs. Parsing a `.nimk`
+still runs `nifler` and may create its temporary NIF file.
 
 ## Keep the generated .nimble
 

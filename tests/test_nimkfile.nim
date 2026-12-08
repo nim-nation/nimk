@@ -40,6 +40,25 @@ bin = @["app"]
 binDir = "bin"
 
 task hello, "say hi", "echo hi"
+task greet, "saluda":
+  echo "hola", "mundo"
+task dynamic, "nimscript":
+  exec "echo " & "hola"
+task dynamicInline, "nimscript", "echo " & "hola"
+task parenBad, "parentheses", ("echo hola")
+task execBad, "exec inline", exec "echo hola"
+task callBad, "call", foo("echo hola")
+task extraBad, "extra", "echo hola", extra
+task renderBody, "render preservation":
+  name = "nested data"
+  compiler = "nested data"
+  echo "x"
+  # app.nimk: user comment
+  # nimk user comment
+task withComments, "comments":
+  # explanatory comment
+  echo "x" # trailing comment
+  # trailing comment
 """
 try:
   writeFile(src, text)
@@ -56,6 +75,24 @@ check(mm.compiler == "nimony", "compiler")
 check(mm.compilerRequirement == "nim >= 0.6.5", "nim requirement")
 check(mm.requires.len == 1, "one dependency")
 check(mm.requires[0].name == "lattice", "dependency name")
+check(mm.bins == @["app"], "bins")
+check(mm.binDir == "bin", "binDir")
+check(mm.tasks[0].name == "hello", "inline task name")
+check(mm.tasks[0].kind == taskCommand, "inline task kind")
+check(mm.tasks[0].body == "echo hi", "inline task body")
+check(mm.tasks[1].kind == taskEcho, "block echo kind")
+check(mm.tasks[1].body == "holamundo", "block echo concatenates")
+check(mm.tasks[2].kind == taskUnsupported, "dynamic task unsupported")
+check(mm.tasks[2].line == 18, "task line")
+check(mm.tasks[3].kind == taskUnsupported, "dynamic inline task unsupported")
+check(mm.tasks[4].kind == taskUnsupported, "parenthesized inline task unsupported")
+check(mm.tasks[5].kind == taskUnsupported, "inline exec task unsupported")
+check(mm.tasks[6].kind == taskUnsupported, "inline call task unsupported")
+check(mm.tasks[7].kind == taskUnsupported, "extra inline task argument unsupported")
+check(mm.tasks.len == 10, "ten tasks")
+check(mm.tasks[8].kind == taskUnsupported, "nested assignments are still a body")
+check(mm.tasks[9].kind == taskEcho, "comments leave a single echo")
+check(mm.tasks[9].body == "x", "trailing comment not part of echo")
 
 # Rendering: nimble content passes through, nimk-only keys do not.
 let rendered = renderNimble(src)
@@ -63,11 +100,19 @@ check(rendered.isOk, "render nimble")
 let body = rendered.get("")
 check(body.startsWith("# Generated from app.nimk"), "header")
 check(body.contains("bin = @[\"app\"]"), "bin passes through")
-check(body.contains("binDir = \"bin\""), "binDir is not mistaken for the name key")
 check(body.contains("task hello"), "task passes through")
+check(body.contains("task greet"), "block task passes through")
+check(body.contains("task dynamic"), "dynamic task passes through")
+check(body.contains("binDir = \"bin\""), "binDir is not mistaken for the name key")
 check(body.contains("requires \"https://github.com/nim-nation/lattice\""), "requires")
-check(not body.contains("compiler ="), "compiler stripped")
+check(not body.contains("\ncompiler ="), "compiler stripped")
 check(not body.contains("\nname ="), "name stripped")
+check(body.contains("  name = \"nested data\""), "nested name preserved")
+check(body.contains("  compiler = \"nested data\""), "nested compiler preserved")
+check(body.contains("  # app.nimk: user comment"), "nested user comment preserved")
+check(body.contains("  # nimk user comment"), "nested nimk comment preserved")
+check(body.contains("task renderBody"), "render task preserved")
+check(body.contains("echo \"x\" # trailing comment"), "trailing comment preserved")
 check(body.endsWith("\n") and not body.endsWith("\n\n"), "one trailing newline")
 
 # prepareManifest parses but writes nothing.
@@ -116,6 +161,140 @@ check(afterAdd.isOk and afterAdd.get(default(Manifest)).requires.len == 2, "requ
 check(renderNimble(src).get("").contains("https://example.com/extra"), "render after add")
 check(removeRequire(src, "extra").get(false), "removeRequire")
 check(parseNimk(src).get(default(Manifest)).requires.len == 1, "requires after remove")
+
+# Permanent .nimble/.nimk parity for every supported task shape. Both
+# manifests are parsed from the same text, so kind/body/line must agree.
+var parityText = """
+bin = @["app"]
+when false:
+  bin = @["bad"]
+  srcDir = "bad"
+  binDir = "bad"
+  requires "not-a-dep"
+  task bad, "bad":
+    exec "echo bad"
+task inline, "literal", "echo hi"
+task inlineSemi, "literal", "echo semi";
+task cmd, "command":
+  echo "a" "b"
+task tup, "tuple":
+  echo ("a", "b")
+task call, "call":
+  echo("a", "b")
+task nested, "nested tuple":
+  echo "a", ("b", "c")
+task exec1, "exec":
+  exec "echo x"
+task exec2, "exec call":
+  exec("echo x")
+task wrap, "wrapped":
+  (echo "x")
+task wrap2, "double wrapped":
+  ((echo "x"))
+task nestedCmd, "nested command":
+  echo("a" "b")
+task group, "group":
+  echo("a", ("b"))
+task tupleNested, "nested tuple":
+  echo("a", ("b", "c"))
+task paren, "paren":
+  echo ("a")
+task paren2, "double paren":
+  echo (("a"))
+task continuation, "continuation":
+  echo "a",
+    "b"
+task callContinuation, "call continuation":
+  echo("a",
+       "b")
+task semicolon, "semicolon":
+  echo "a";
+task raw, "raw":
+  echo r"raw"
+"""
+# The triple-quoted task body cannot be written inside the triple-quoted
+# fixture; append it as a separate piece.
+parityText.add "task triple, \"triple\":\n  echo \"\"\"triple\"\"\"\n"
+parityText.add """
+task adjacent, "adjacent":
+  echo "a", "b" "c"
+task valid, "valid":
+  echo "a", ("b")
+task two, "two":
+  echo "a"; echo "b"
+task nothing, "nothing":
+  discard
+task empty, "empty":
+  echo()
+task execMany, "exec many":
+  exec("a", "b")
+task parenBad, "parentheses", ("echo hola")
+task execBad, "exec inline", exec "echo hola"
+task callBad, "call", foo("echo hola")
+task extraBad, "extra", "echo hola", extra
+"""
+let nimblePath = tmp / "parity.nimble"
+let nimkPath = tmp / "parity.nimk"
+try:
+  writeFile(nimblePath, parityText)
+  writeFile(nimkPath, parityText)
+except:
+  raiseAssert("write parity manifests")
+let nimbleManifest = parseManifest(nimblePath).get(default(Manifest))
+let nimkManifest = parseNimk(nimkPath).get(default(Manifest))
+check(nimbleManifest.bins == @["app"] and nimkManifest.bins == @["app"],
+      "parity bins")
+check(nimbleManifest.srcDir == "" and nimkManifest.srcDir == "",
+      "parity when false cannot set srcDir")
+check(nimbleManifest.binDir == "" and nimkManifest.binDir == "",
+      "parity when false cannot set binDir")
+check(nimbleManifest.requires.len == 0 and nimkManifest.requires.len == 0,
+      "parity when false cannot add requires")
+check(nimbleManifest.tasks.len == nimkManifest.tasks.len, "parity task count")
+for i in 0 ..< min(nimbleManifest.tasks.len, nimkManifest.tasks.len):
+  let a = nimbleManifest.tasks[i]
+  let b = nimkManifest.tasks[i]
+  check(a.name == b.name and a.kind == b.kind and a.body == b.body and
+        a.line == b.line, "parity task " & a.name)
+var expected: seq[string] = @[]
+for t in nimkManifest.tasks:
+  let kind = case t.kind
+             of taskCommand: "command"
+             of taskEcho: "echo"
+             of taskUnsupported: "unsupported"
+  expected.add t.name & "|" & kind & "|" & t.body
+check(expected == @[
+  "inline|command|echo hi",
+  "inlineSemi|command|echo semi",
+  "cmd|unsupported|",
+  "tup|unsupported|",
+  "call|echo|ab",
+  "nested|unsupported|",
+  "exec1|command|echo x",
+  "exec2|command|echo x",
+  "wrap|unsupported|",
+  "wrap2|unsupported|",
+  "nestedCmd|unsupported|",
+  "group|echo|ab",
+  "tupleNested|unsupported|",
+  "paren|echo|a",
+  "paren2|echo|a",
+  "continuation|echo|ab",
+  "callContinuation|echo|ab",
+  "semicolon|echo|a",
+  "raw|unsupported|",
+  "triple|unsupported|",
+  "adjacent|unsupported|",
+  "valid|echo|ab",
+  "two|unsupported|",
+  "nothing|unsupported|",
+  "empty|unsupported|",
+  "execMany|unsupported|",
+  "parenBad|unsupported|",
+  "execBad|unsupported|",
+  "callBad|unsupported|",
+  "extraBad|unsupported|"
+], "complete accepted/rejected task matrix")
 
 # A plain nimble would not care, but the compiler key must default to empty so
 # doctor can fall back to "nimony" instead of inventing a value.

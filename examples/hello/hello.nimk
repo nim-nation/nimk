@@ -8,3 +8,4 @@ compiler = "nimony"
 requires "nim >= 0.6.5"
 
 bin = @["hello"]
+task greet, "print a greeting", "echo hello from a task"

@@ -1,8 +1,9 @@
 ## nimk command dispatch.
 
 import std/[os, paths, dirs, files, result, strutils, syncio, terminal, times, algorithm]
+import std/[cmdline, tables]
 import std/random
-import ./[errors, config, toolchain, manifest, nimkfile, lock, skills, process, doctor]
+import ./[errors, config, toolchain, manifest, nimkfile, lock, skills, process, doctor, build]
 
 const
   NimkVersion* = "0.1.0"
@@ -20,9 +21,14 @@ type
     deep*: bool
     link*: bool
     check*: bool
+    release*: bool
+    backend*: string
+    binDir*: string
     jobs*: string
     depsDir*: string
     rest*: seq[string]
+    compilerArgs*: seq[string]
+    afterDash*: seq[string]
 
   Parsed* = object
     opts*: Options
@@ -52,11 +58,20 @@ proc jsonEscape(s: string): string =
   result.add "\""
 
 proc jstr(s: string): string = jsonEscape(s)
+
 func jbool(b: bool): string =
   if b:
     "true"
   else:
     "false"
+
+proc jsonArgs(args: openArray[string]): string =
+  result = "["
+  for i in 0 ..< args.len:
+    if i > 0:
+      result.add ","
+    result.add jstr(args[i])
+  result.add "]"
 
 func configuredDirs(cfg: Config): seq[string] =
   if cfg.skillsDirs.len > 0: cfg.skillsDirs else: @[".agents/skills"]
@@ -64,7 +79,9 @@ func configuredDirs(cfg: Config): seq[string] =
 proc info(r: var Reporter; msg: string) =
   if not r.opts.json and not r.opts.quiet:
     echo msg
-
+    # Child processes inherit stdout/stderr. Flush nimk's status line before
+    # spawning so it is not reordered behind the program output.
+    flushFile(stdout)
 proc warn(r: var Reporter; msg: string) =
   r.warnings.add msg
   if not r.opts.json:
@@ -96,7 +113,7 @@ proc parseArgs*(args: seq[string]): Result[Parsed, NimkError] =
     if a == "--":
       var j = i + 1
       while j < args.len:
-        p.opts.rest.add args[j]
+        p.opts.afterDash.add args[j]
         inc j
       i = args.len
       continue
@@ -111,10 +128,25 @@ proc parseArgs*(args: seq[string]): Result[Parsed, NimkError] =
     elif a == "--deep": p.opts.deep = true
     elif a == "--link": p.opts.link = true
     elif a == "--check": p.opts.check = true
+    elif a == "--release": p.opts.release = true
+    elif a.startsWith("--backend="):
+      if a.len > 10: p.opts.backend = a[10 .. a.len - 1]
+      else: return err(usageError("--backend needs a value"))
+    elif a == "--backend":
+      inc i
+      if i >= args.len: return err(usageError("--backend needs a value"))
+      p.opts.backend = args[i]
+    elif a.startsWith("--bin-dir="):
+      if a.len > 10: p.opts.binDir = a[10 .. a.len - 1]
+      else: return err(usageError("--bin-dir needs a value"))
+    elif a == "--bin-dir":
+      inc i
+      if i >= args.len: return err(usageError("--bin-dir needs a value"))
+      p.opts.binDir = args[i]
     elif a == "--help" or a == "-h":
-      if p.command.len == 0: p.command = "help"
+      p.command = "help"
     elif a == "--version" or a == "-V":
-      if p.command.len == 0: p.command = "version"
+      p.command = "version"
     elif a.startsWith("--jobs="):
       if a.len > 7: p.opts.jobs = a[7 .. a.len - 1]
     elif a == "--jobs":
@@ -127,6 +159,12 @@ proc parseArgs*(args: seq[string]): Result[Parsed, NimkError] =
       inc i
       if i >= args.len: return err(usageError("--deps-dir needs a value"))
       p.opts.depsDir = args[i]
+    elif p.command in ["build", "run"] and a.startsWith("-"):
+      # Compiler options belong to nimony, e.g. nimk build -d:release.
+      p.opts.compilerArgs.add a
+    elif p.command == "task" and p.opts.rest.len > 0 and a.startsWith("-"):
+      # Once the task name is known, the rest is the task's argv.
+      p.opts.rest.add a
     elif a.startsWith("-"):
       return err(usageError("unknown flag " & a))
     else:
@@ -135,6 +173,10 @@ proc parseArgs*(args: seq[string]): Result[Parsed, NimkError] =
       else:
         p.opts.rest.add a
     inc i
+  if p.command notin ["build", "run", "task"]:
+    for a in p.opts.afterDash:
+      p.opts.rest.add a
+    p.opts.afterDash = @[]
   result = ok(p)
 
 proc requireToolchain(ctx: Context): Result[Toolchain, NimkError] =
@@ -759,6 +801,258 @@ proc cmdNimble(ctx: Context; r: var Reporter): Result[string, NimkError] =
   r.info(target & " is generated: do not commit edits to it")
   return ok("{\"rendered\":true,\"file\":" & jstr(target) & "}")
 
+proc commandManifest(ctx: Context): Result[Manifest, NimkError] =
+  let mpath = findManifest(ctx.root)
+  if mpath.isErr:
+    return err(mpath.error(userError("cannot find manifest")))
+  let loaded = loadManifest(mpath.get(""))
+  if loaded.isErr:
+    return err(loaded.error(userError("cannot read " & mpath.get(""))))
+  ok[Manifest, NimkError](loaded.get(default(Manifest)))
+
+proc compilerExecutable(ctx: Context): Result[string, NimkError] =
+  ## Planning and dry-run only need a display path. Resolving nimony must not
+  ## make `--dry-run` depend on a toolchain being installed.
+  let tc = resolveNimony()
+  if tc.isOk:
+    return ok(tc.get(Toolchain()).nimony)
+  let e = tc.error(toolError("nimony unavailable"))
+  if ctx.opts.dryRun:
+    return ok[string, NimkError]("nimony")
+  return err(e)
+
+proc hasSeparatedValueArg(args: seq[string]): bool =
+  ## Nimony's options take their value with `:` or `=`. A separate value is
+  ## argv for the program (after `--`) or a usage error, never a bin name.
+  for arg in args:
+    if arg in ["-p", "--path", "-d", "--define", "-o", "--out", "--outdir"]:
+      return true
+  false
+
+proc compilerArgs(ctx: Context): seq[string] =
+  result = ctx.opts.compilerArgs
+  for a in ctx.opts.afterDash:
+    result.add a
+
+proc runCompilerArgs(ctx: Context): seq[string] =
+  ## In `run`, everything after `--` belongs to the program only.
+  ctx.opts.compilerArgs
+
+proc programArgs(ctx: Context): seq[string] =
+  ctx.opts.afterDash
+
+proc planJson(plans: seq[BuildPlan]; backend: string; dryRun: bool): string =
+  result = "{\"backend\":" & jstr(backend) & ",\"dryRun\":" & jbool(dryRun) &
+           ",\"builds\":["
+  for i in 0 ..< plans.len:
+    if i > 0:
+      result.add ","
+    result.add "{\"bin\":" & jstr(plans[i].bin) &
+               ",\"source\":" & jstr(plans[i].source) &
+               ",\"output\":" & jstr(plans[i].output) & "}"
+  result.add "]}"
+
+proc runBuildPlans(ctx: Context; plans: seq[BuildPlan];
+                   r: var Reporter): Result[bool, NimkError] =
+  for plan in plans:
+    let shown = displayCommand(plan.nimony, plan.args)
+    if ctx.opts.dryRun:
+      r.info("would run: " & shown)
+    else:
+      r.info("$ " & shown)
+      let made = ensureOutputDir(plan)
+      if made.isErr:
+        return err(made.error(userError("cannot build " & plan.bin)))
+      let run = runProcess(plan.nimony, plan.args, plan.workdir,
+                           quiet = ctx.opts.quiet or ctx.opts.json)
+      if run.code != 0:
+        var detail = ""
+        if run.output.len > 0:
+          detail = ": " & run.output.strip
+        return err(childError("nimony failed with exit " & $run.code & detail,
+                              run.code))
+      if not fileExists(plan.output):
+        return err(childError("nimony exited successfully but did not produce " &
+                              plan.output, 1))
+  ok[bool, NimkError](true)
+
+proc cmdBuild(ctx: Context; r: var Reporter): Result[string, NimkError] =
+  let m = commandManifest(ctx)
+  if m.isErr:
+    return err(m.error(userError("cannot build")))
+  let exe = compilerExecutable(ctx)
+  if exe.isErr:
+    return err(exe.error(toolError("cannot build")))
+  if hasSeparatedValueArg(compilerArgs(ctx)):
+    return err(usageError("compiler options need `:` or `=` (for example " &
+                          "-p:src), not a separate value"))
+  if ctx.opts.rest.len > 1:
+    return err(usageError("usage: nimk build [bin] [--release] [--backend=NAME] [-- nimony options]"))
+  let mm = m.get(default(Manifest))
+  let requested = if ctx.opts.rest.len == 1: ctx.opts.rest[0] else: ""
+  let plans = buildPlans(ctx.root, exe.get("nimony"), mm, requested,
+                         ctx.opts.backend, ctx.opts.binDir, ctx.opts.release,
+                         compilerArgs(ctx))
+  if plans.isErr:
+    return err(plans.error(userError("cannot build")))
+  let list = plans.get(newSeq[BuildPlan]())
+  let built = runBuildPlans(ctx, list, r)
+  if built.isErr:
+    return err(built.error(userError("build failed")))
+  let effectiveBackend = if list.len > 0: list[0].backend
+                       elif ctx.opts.backend.len > 0: ctx.opts.backend
+                       else: mm.backend
+  result = ok(planJson(list, effectiveBackend, ctx.opts.dryRun))
+
+proc cmdRun(ctx: Context; r: var Reporter): Result[string, NimkError] =
+  let m = commandManifest(ctx)
+  if m.isErr:
+    return err(m.error(userError("cannot run")))
+  let exe = compilerExecutable(ctx)
+  if exe.isErr:
+    return err(exe.error(toolError("cannot run")))
+  if hasSeparatedValueArg(runCompilerArgs(ctx)):
+    return err(usageError("compiler options need `:` or `=` (for example " &
+                          "-p:src), not a separate value"))
+  if ctx.opts.rest.len > 1:
+    return err(usageError("usage: nimk run [bin] [--release] [--backend=NAME] [-- args...]"))
+  let mm = m.get(default(Manifest))
+  let requested = if ctx.opts.rest.len == 1: ctx.opts.rest[0] else: ""
+  let selected = runPlan(ctx.root, exe.get("nimony"), mm, requested,
+                         ctx.opts.backend, ctx.opts.binDir, ctx.opts.release,
+                         runCompilerArgs(ctx), programArgs(ctx))
+  if selected.isErr:
+    return err(selected.error(userError("cannot run")))
+  let choice = selected.get((plan: BuildPlan(), args: newSeq[string]()))
+  let built = runBuildPlans(ctx, @[choice.plan], r)
+  if built.isErr:
+    return err(built.error(userError("run failed")))
+  let shown = displayCommand(choice.plan.output, choice.args)
+  if ctx.opts.dryRun:
+    r.info("would run: " & shown)
+    return ok("{\"bin\":" & jstr(choice.plan.bin) &
+              ",\"output\":" & jstr(choice.plan.output) &
+              ",\"args\":" & jsonArgs(choice.args) & ",\"dryRun\":true}")
+  r.info("$ " & shown)
+  var run = RunResult()
+  if ctx.opts.json:
+    run = runProcess(choice.plan.output, choice.args, ctx.root, quiet = true)
+  else:
+    run = runProcessInherit(choice.plan.output, choice.args, ctx.root)
+  if run.code != 0:
+    var detail = ""
+    if run.output.len > 0:
+      detail = ": " & run.output.strip
+    return err(childError("program exited with " & $run.code & detail, run.code))
+  result = ok("{\"bin\":" & jstr(choice.plan.bin) &
+              ",\"output\":" & jstr(choice.plan.output) &
+              ",\"args\":" & jsonArgs(choice.args) &
+              ",\"exitCode\":" & $run.code &
+              ",\"stdout\":" & jstr(run.output) & "}")
+
+proc taskByName(m: Manifest; name: string): Result[Task, NimkError] =
+  for t in m.tasks:
+    if t.name == name:
+      return ok(t)
+  var names: seq[string] = @[]
+  for t in m.tasks:
+    names.add t.name
+  if names.len == 0:
+    return err(userError("no tasks are declared in " & m.path))
+  err[Task, NimkError](userError("task " & name & " is not declared in " &
+                                       m.path & " (declared: " &
+                                       names.join(", ") & ")"))
+
+proc taskArgs(ctx: Context): seq[string] =
+  result = @[]
+  if ctx.opts.rest.len > 1:
+    for i in 1 ..< ctx.opts.rest.len:
+      result.add ctx.opts.rest[i]
+  for a in ctx.opts.afterDash:
+    result.add a
+
+proc cmdTask(ctx: Context; r: var Reporter): Result[string, NimkError] =
+  let m = commandManifest(ctx)
+  if m.isErr:
+    return err(m.error(userError("cannot run task")))
+  let mm = m.get(default(Manifest))
+  if ctx.opts.rest.len == 0 and ctx.opts.afterDash.len == 0:
+    # No name: list the declared tasks, like nimble does.
+    var data = "{\"tasks\":["
+    for i in 0 ..< mm.tasks.len:
+      let t = mm.tasks[i]
+      if i > 0:
+        data.add ","
+      let kind = case t.kind
+                 of taskCommand: "command"
+                 of taskEcho: "echo"
+                 of taskUnsupported: "unsupported"
+      data.add "{\"name\":" & jstr(t.name) &
+               ",\"description\":" & jstr(t.description) &
+               ",\"kind\":" & jstr(kind) & "}"
+      if not ctx.opts.json:
+        r.info(t.name & "  " & t.description)
+    data.add "]}"
+    return ok(data)
+  if ctx.opts.rest.len == 0:
+    return err(usageError("usage: nimk task <name> [args...] (or `nimk task` to list)"))
+  let name = ctx.opts.rest[0]
+  let found = taskByName(mm, name)
+  if found.isErr:
+    return err(found.error(userError("cannot run task")))
+  let t = found.get(Task())
+  let args = taskArgs(ctx)
+  case t.kind
+  of taskUnsupported:
+    return err(userError("task " & name & " at " & mm.path & ":" & $t.line &
+                         " has an unsupported body; nimk only executes one " &
+                         "literal `exec \"...\"` or `echo \"...\"` statement " &
+                         "(NimScript bodies are not evaluated)"))
+  of taskEcho:
+    if ctx.opts.dryRun:
+      r.info("would echo: " & t.body)
+    else:
+      # echo is task output, just like the child output of exec: show it
+      # unless JSON owns stdout. `--quiet` must not hide it.
+      if not ctx.opts.json:
+        echo t.body
+    return ok("{\"task\":" & jstr(name) & ",\"kind\":\"echo\"" &
+              ",\"output\":" & jstr(t.body) & ",\"dryRun\":" &
+              jbool(ctx.opts.dryRun) & "}")
+  of taskCommand:
+    var argv = parseCmdLine(t.body)
+    if argv.len == 0:
+      return err(userError("task " & name & " has an empty command"))
+    let command = argv[0]
+    var commandArgs: seq[string] = @[]
+    for i in 1 ..< argv.len:
+      commandArgs.add argv[i]
+    for a in args:
+      commandArgs.add a
+    let shown = displayCommand(command, commandArgs)
+    if ctx.opts.dryRun:
+      r.info("would run: " & shown)
+      return ok("{\"task\":" & jstr(name) & ",\"command\":" & jstr(command) &
+                ",\"args\":" & jsonArgs(commandArgs) & ",\"dryRun\":true}")
+    var run = RunResult()
+    # A task's stdout is its result: --quiet hides nimk's own status, not
+    # the command output (the same contract as `nimk run`).
+    if ctx.opts.json:
+      run = runProcess(command, commandArgs, ctx.root, quiet = true)
+    else:
+      run = runProcessInherit(command, commandArgs, ctx.root)
+    if run.code != 0:
+      var detail = ""
+      if run.output.len > 0:
+        detail = ": " & run.output.strip
+      return err(childError("task " & name & " exited with " & $run.code & detail,
+                            run.code))
+    result = ok("{\"task\":" & jstr(name) & ",\"kind\":\"command\"" &
+                ",\"command\":" & jstr(command) &
+                ",\"args\":" & jsonArgs(commandArgs) &
+                ",\"exitCode\":" & $run.code &
+                ",\"stdout\":" & jstr(run.output) & "}")
+
 proc cmdVersion(ctx: Context; r: var Reporter): Result[string, NimkError] =
   r.info("nimk " & NimkVersion)
   result = ok("{\"version\":" & jstr(NimkVersion) & "}")
@@ -773,13 +1067,29 @@ proc helpText(): string =
   result.add "  remove <name>                remove a dependency\n"
   result.add "  install                      fetch dependencies (lock if present)\n"
   result.add "  lock [--check]               write/verify nimk.lock.nimble\n"
+  result.add "  build [bin]                  compile the declared bin(s) with nimony\n"
+  result.add "  run [bin] [-- args...]        build and run one bin (-- args go to it)\n"
+  result.add "  task [name] [args...]         list or run a declared task (args append)\n"
   result.add "  skills list|install|remove|verify|update\n"
   result.add "  doctor                       toolchain and project diagnostics\n"
   result.add "  config                       show the effective configuration\n"
   result.add "  version                      print the version\n\n"
   result.add "options: --json --quiet --yes --no-skills --skills --force\n"
-  result.add "         --dry-run --offline --deep --link --check\n"
-  result.add "         --jobs N --deps-dir DIR\n"
+  result.add "         --dry-run --offline --deep --link --check --release\n"
+  result.add "         --backend c|l|n|w|j --bin-dir DIR --jobs N --deps-dir DIR\n"
+  result.add "global:    -h --help -V --version work with every command and never run\n"
+  result.add "           a build.\n"
+  result.add "\n"
+  result.add "build:     nimony options go before or after `--`; nimk forces the -o:\n"
+  result.add "           output. Option values must be attached (-p:src, not -p src).\n"
+  result.add "run:       nimony options go before `--`; what follows it belongs to the\n"
+  result.add "           program (nimk run [bin] [-d:release] [-- arg...]).\n"
+  result.add "           Only the c, l and n backends produce executables.\n"
+  result.add "task:      the body must be one `exec \"...\"` or `echo \"...\"`; NimScript\n"
+  result.add "           bodies are rejected.\n"
+  result.add "toolchain: build/run use nimony directly (no pnak); task needs neither\n"
+  result.add "           nimony nor pnak, but reading a .nimk needs nifler. nimble and\n"
+  result.add "           init need no toolchain.\n"
 
 proc dispatch(ctx: Context; r: var Reporter): Result[string, NimkError] =
   case r.command
@@ -788,6 +1098,9 @@ proc dispatch(ctx: Context; r: var Reporter): Result[string, NimkError] =
   of "remove": cmdRemove(ctx, r)
   of "install": cmdInstall(ctx, r)
   of "lock": cmdLock(ctx, r)
+  of "build": cmdBuild(ctx, r)
+  of "run": cmdRun(ctx, r)
+  of "task": cmdTask(ctx, r)
   of "skills": cmdSkills(ctx, r)
   of "doctor": cmdDoctor(ctx, r)
   of "config": cmdConfig(ctx, r)
@@ -808,8 +1121,12 @@ proc run*(args: seq[string]): int =
     stderr.writeLine("nimk: " & $e)
     return e.exitCode
   let p = parsed.get(Parsed())
+  # Help/version are global commands: `nimk build --help` must not build.
   if p.command == "help" or p.command.len == 0:
     echo helpText()
+    return 0
+  if p.command == "version":
+    echo "nimk " & NimkVersion
     return 0
   var r = Reporter(opts: p.opts, command: p.command)
   var start = "."
@@ -832,7 +1149,8 @@ proc run*(args: seq[string]): int =
   # exists (CI, fresh clones, machines with only pnak on PATH).
   if p.command != "help" and p.command != "version" and p.command != "init" and
       p.command != "nimble" and p.command != "config" and
-      p.command != "skills":
+      p.command != "skills" and p.command != "build" and
+      p.command != "run" and p.command != "task":
     ctx.tc = resolveToolchain()
     if ctx.tc.isOk and p.command != "doctor":
       let v = checkPnakVersion(ctx.tc.get(Toolchain()))
