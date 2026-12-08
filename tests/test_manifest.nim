@@ -1,4 +1,4 @@
-import std/[syncio, assertions, os, paths, dirs, tempfiles]
+import std/[syncio, assertions, os, paths, dirs, tempfiles, strutils]
 import nimk/manifest
 
 {.feature: "assumeSync".}
@@ -136,13 +136,26 @@ var multiline = parseManifestText("bin = @[\n  \"a\",\n  \"b\",\n]\n", "multi.ni
 check(multiline.bins == @["a", "b"], "multiline bin list")
 multiline = parseManifestText("bin = \"a\" &\n  \"b\"\nbin = @[\"ok\"]\n", "multi.nimble")
 check(multiline.bins == @["ok"], "operator continuation is consumed")
-var indented = parseManifestText("  bin = @[\"bad\"]\n  srcDir = \"bad\"\nbin = @[\"good\"]\n", "ind.nimble")
-check(indented.bins == @["good"] and indented.srcDir == "", "indented top-level ignored")
+var indented = parseManifestText("  bin = @[\"good\"]\n  srcDir = \"src\"\n", "ind.nimble")
+check(indented.bins == @["good"] and indented.srcDir == "src",
+      "indented top-level manifest is parsed")
+indented = parseManifestText(
+  "  when false:\n    bin = @[\"bad\"]\n    srcDir = \"bad\"\n" &
+  "    requires \"bad\"\n  bin = @[\"good\"]\n", "ind.nimble")
+check(indented.bins == @["good"] and indented.srcDir == "" and
+      indented.requires.len == 0, "indented top-level still excludes nested blocks")
 var quoted = parseManifestText("bin = @[\"a#b\"] # comment\n", "q.nimble")
 check(quoted.bins == @["a#b"], "hash inside bin string")
 var reqPrefix = parseManifestText("requiresSomething \"x\"\nrequires \"y\"\n", "r.nimble")
 check(reqPrefix.requires.len == 1 and reqPrefix.requires[0].name == "y",
       "requires prefix is not a requires declaration")
+
+var unclosedTask = parseManifestText("task broken, \"desc\", \"echo hi\n", "open.nimble")
+check(unclosedTask.tasks.len == 1 and unclosedTask.tasks[0].kind == taskUnsupported,
+      "unterminated inline task command is unsupported")
+unclosedTask = parseManifestText("task broken, \"desc\n", "open.nimble")
+check(unclosedTask.tasks.len == 1 and unclosedTask.tasks[0].kind == taskUnsupported,
+      "unterminated task description is unsupported")
 
 var semis = parseManifestText(
   "srcDir = \"src\";\n" &
@@ -165,5 +178,46 @@ semis = parseManifestText("bin = @[\"a\"]; \"b\"\n", "semi.nimble")
 check(semis.bins.len == 0, "inner semicolon rejects bin")
 semis = parseManifestText("requires \"x\"; \"y\"\n", "semi.nimble")
 check(semis.requires.len == 0, "inner semicolon rejects requires")
+
+var multilineTmp = ""
+try:
+  multilineTmp = $createTempDir("nimk_multiline_", "")
+except:
+  raiseAssert("multiline temp dir")
+let multilineRequire = multilineTmp / "multiline.nimble"
+let originalRequire =
+  "requires \"https://github.com/nim-nation/jot\",\n" &
+  "  \"https://github.com/nim-nation/tome\"\n" &
+  "requiresSomething \"https://example.com/keep\"\n"
+try:
+  writeFile(multilineRequire, originalRequire)
+except:
+  raiseAssert("write multiline requires")
+let multilineRemoved = removeRequire(multilineRequire, "jot")
+check(multilineRemoved.isOk and multilineRemoved.get(false), "remove multiline requirement")
+try:
+  let edited = readFile(multilineRequire)
+  check(find(edited, "requires \"https://github.com/nim-nation/tome\"") >= 0,
+        "multiline removal keeps the other operand")
+  check(find(edited, "nim-nation/jot") < 0, "multiline target is removed")
+  check(find(edited, "requiresSomething \"https://example.com/keep\"") >= 0,
+        "multiline removal preserves lookalike declarations")
+except:
+  raiseAssert("read multiline requires")
+let exactRemoved = removeRequire(multilineRequire, "keep")
+check(exactRemoved.isOk and not exactRemoved.get(true),
+      "lookalike declaration is not removed")
+try:
+  check(readFile(multilineRequire) ==
+        "requires \"https://github.com/nim-nation/tome\"\n" &
+        "requiresSomething \"https://example.com/keep\"\n",
+        "lookalike removal leaves file unchanged")
+except:
+  raiseAssert("read unchanged requires")
+
+try:
+  removeDir(path(multilineTmp))
+except:
+  discard
 
 echo "ok: " & $checks & " checks"

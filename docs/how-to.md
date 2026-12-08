@@ -1,9 +1,10 @@
 # How to
 
 Everything below assumes `pnak`, `nifler` and `nimony` from the Nimony
-toolchain are on `PATH` (or `NIMK_TOOLCHAIN` points at their directory). Only
-`nimk nimble`, `nimk init`, `nimk config`, `nimk skills` and `nimk task` work
-without it.
+toolchain are on `PATH` (or `NIMK_TOOLCHAIN` points at their directory).
+`nimk nimble`, `nimk init`, `nimk config`, `nimk skills` and tasks from a
+`.nimble` work without it. Tasks from a `.nimk` still need `nifler` to parse
+the manifest, but not `pnak` or `nimony`.
 
 ## Start a project
 
@@ -71,10 +72,13 @@ go to nimony whether they appear before or after `--`: `nimk build app
 -d:danger` passes `-d:danger` to nimony. In `run`, what follows `--` is the
 program's argv, not nimony's. Option values must be attached (`-p:src`, not
 `-p src`). nimk appends the final `-o:<binDir>/<bin>` and rejects `-r`,
-`--run`, `-o:` and `--out:` so compilation cannot run the program or redirect
-the artifact. `j` produces `.js` and `w` produces `.wasm` via `nimk build`;
-`nimk run` accepts only `c`, `l` and `n`. `run` with several bins and no name
-is an error; `build` with no name builds all of them.
+`--run` (including valued forms), `-o:` and `--out:` so compilation cannot run
+the program or redirect the artifact. Library app types (`--app:lib` and
+`--app:staticlib`) are rejected because they do not produce the promised
+executable. A compiler that exits zero without creating the expected artifact
+is still a build failure. `j` produces `.js` and `w` produces `.wasm` via
+`nimk build`; `nimk run` accepts only `c`, `l` and `n`. `run` with several bins
+and no name is an error; `build` with no name builds all of them.
 
 A bare `pnak fetch` needs a `.nimble` to read, so in a `<pkg>.nimk`-only
 project run `nimk install` (or render one first with `nimk nimble`).
@@ -103,8 +107,12 @@ Only a single literal `exec "..."` or `echo "..."` body is supported. The
 command is split into argv (not run through a shell) and `echo` prints its
 literals back to back, as Nim does. Bodies with several statements, `discard`,
 control flow or expressions such as `exec "echo " & name` are reported as
-unsupported rather than evaluated. Tasks never need the toolchain, and
+unsupported rather than evaluated. Tasks never need `nimony` or `pnak`, and
 `nimk run` never selects a task: `run` means a declared binary.
+
+`build`, `run` and `task` accept `--dry-run`. It does not start the compiler,
+binary or task command and does not write build outputs. Parsing a `.nimk`
+still runs `nifler` and may create its temporary NIF file.
 
 ## Keep the generated .nimble
 

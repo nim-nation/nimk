@@ -173,6 +173,16 @@ func isAssignment(t, key: string): bool =
   let rest = t[key.len .. t.len - 1].strip
   rest.startsWith("=") or rest.startsWith(":")
 
+func requiresStart(t: string): bool =
+  t == "requires" or t.startsWith("requires ") or
+    t.startsWith("requires\t") or t.startsWith("requires(")
+
+func taskStart(t: string): bool =
+  t == "task" or t.startsWith("task ") or t.startsWith("task\t")
+
+func blockStart(t: string): bool =
+  t.endsWith(":") and not taskStart(t)
+
 func indentOf(line: string): int =
   result = 0
   while result < line.len and line[result] in {' ', '\t'}:
@@ -514,7 +524,8 @@ proc parseTaskAt*(lines: seq[string]; i: var int; lineNo: int): Task =
   if p >= rest.len or rest[p] != '"':
     return
   let descriptionQuoted = scanQuoted(rest[p .. ^1])
-  if descriptionQuoted.len == 0 or descriptionQuoted[0].start != 0:
+  if descriptionQuoted.len == 0 or descriptionQuoted[0].start != 0 or
+     not descriptionQuoted[0].closed:
     return
   result.description = descriptionQuoted[0].value
   p += descriptionQuoted[0].finish
@@ -525,7 +536,8 @@ proc parseTaskAt*(lines: seq[string]; i: var int; lineNo: int): Task =
     if p >= rest.len or rest[p] != '"':
       return
     let commandQuoted = scanQuoted(rest[p .. ^1])
-    if commandQuoted.len != 1 or commandQuoted[0].start != 0:
+    if commandQuoted.len != 1 or commandQuoted[0].start != 0 or
+       not commandQuoted[0].closed:
       return
     p += commandQuoted[0].finish
     skipWs(rest, p)
@@ -580,22 +592,29 @@ proc parseManifestText*(text, p: string): Manifest =
   result.name = $nm
   let lines = text.splitLines()
   var i = 0
+  var blockIndent = -1
   while i < lines.len:
     let line = lines[i]
-    if indentOf(line) > 0:
-      inc i
-      continue
     let code = stripComment(line)
     let t = code.strip
     if t.len == 0:
       inc i
       continue
-    if t == "task" or t.startsWith("task ") or t.startsWith("task\t"):
+    let indentation = indentOf(line)
+    if blockIndent >= 0:
+      if indentation > blockIndent:
+        inc i
+        continue
+      blockIndent = -1
+    if blockStart(t):
+      blockIndent = indentation
+      inc i
+      continue
+    if taskStart(t):
       result.tasks.add parseTaskAt(lines, i, i + 1)
       inc i
       continue
-    if t == "requires" or t.startsWith("requires ") or
-       t.startsWith("requires\t") or t.startsWith("requires("):
+    if requiresStart(t):
       let isCall = t.len > 8 and t[8] == '('
       let first = t[8 .. ^1]
       let collected = collectContinuation(lines, i, first)
@@ -702,36 +721,64 @@ proc removeRequire*(p, name: string): Result[bool, NimkError] =
     let lines = text.splitLines()
     var keptLines: seq[string] = @[]
     var changed = false
-    for line in lines:
-      let t = line.strip
-      if not t.startsWith("requires"):
-        keptLines.add line
+    var i = 0
+    while i < lines.len:
+      let line = lines[i]
+      let t = stripComment(line).strip
+      if taskStart(t):
+        var next = i
+        discard parseTaskAt(lines, next, i + 1)
+        for j in i .. next:
+          keptLines.add lines[j]
+        i = next + 1
         continue
-      let qs = scanQuoted(line)
-      var keep: seq[Quoted] = @[]
+      if t.len > 0 and blockStart(t):
+        let base = indentOf(line)
+        keptLines.add line
+        inc i
+        while i < lines.len:
+          if lines[i].strip.len > 0 and indentOf(lines[i]) <= base:
+            break
+          keptLines.add lines[i]
+          inc i
+        continue
+      if not requiresStart(t):
+        keptLines.add line
+        inc i
+        continue
+      let isCall = t.len > 8 and t[8] == '('
+      let first = t[8 .. ^1]
+      let collected = collectContinuation(lines, i, first)
+      let expr = withoutTrailingSemi(collected.text)
+      var specs: seq[string] = @[]
+      if not directLiteralOperands(expr, isCall, specs):
+        for j in i ..< collected.next:
+          keptLines.add lines[j]
+        i = collected.next
+        continue
+      var keptSpecs: seq[string] = @[]
       var removed = false
-      for q in qs:
-        if not q.closed:
-          continue
-        if deriveName(q.value) == name:
+      for spec in specs:
+        if deriveName(spec) == name:
           removed = true
         else:
-          keep.add q
-      if not removed:
-        keptLines.add line
-      elif keep.len == 0:
+          keptSpecs.add spec
+      if removed:
         changed = true
+        if keptSpecs.len > 0:
+          var indent = ""
+          for c in line:
+            if c == ' ' or c == '\t': indent.add c
+            else: break
+          var rebuilt = indent & "requires "
+          for j, spec in keptSpecs:
+            if j > 0: rebuilt.add ", "
+            rebuilt.add escape(spec)
+          keptLines.add rebuilt
       else:
-        var indent = ""
-        for c in line:
-          if c == ' ' or c == '\t': indent.add c
-          else: break
-        var rebuilt = indent & "requires "
-        for j in 0 ..< keep.len:
-          if j > 0: rebuilt.add ", "
-          rebuilt.add escape(keep[j].value)
-        keptLines.add rebuilt
-        changed = true
+        for j in i ..< collected.next:
+          keptLines.add lines[j]
+      i = collected.next
     if changed:
       var text2 = keptLines.join("\n")
       if text2.len > 0 and not text2.endsWith("\n"):

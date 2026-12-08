@@ -128,7 +128,7 @@ proc parseArgs*(args: seq[string]): Result[Parsed, NimkError] =
     elif a == "--deep": p.opts.deep = true
     elif a == "--link": p.opts.link = true
     elif a == "--check": p.opts.check = true
-    elif a == "--release" or a == "-d:release": p.opts.release = true
+    elif a == "--release": p.opts.release = true
     elif a.startsWith("--backend="):
       if a.len > 10: p.opts.backend = a[10 .. a.len - 1]
       else: return err(usageError("--backend needs a value"))
@@ -871,6 +871,9 @@ proc runBuildPlans(ctx: Context; plans: seq[BuildPlan];
           detail = ": " & run.output.strip
         return err(childError("nimony failed with exit " & $run.code & detail,
                               run.code))
+      if not fileExists(plan.output):
+        return err(childError("nimony exited successfully but did not produce " &
+                              plan.output, 1))
   ok[bool, NimkError](true)
 
 proc cmdBuild(ctx: Context; r: var Reporter): Result[string, NimkError] =

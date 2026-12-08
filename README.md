@@ -80,18 +80,23 @@ arguments go to nimony whether they appear before or after `--`, while in `run`
 they go to the program after `--`.
 
 `nimk task` lists the declared tasks and runs one declared `exec`/`echo` body.
-Tasks need no toolchain. A task body with arbitrary NimScript is rejected
-instead of being evaluated. `nimk run` never runs tasks: use `nimk task <name>`.
+Tasks in a `.nimble` need no toolchain; a `.nimk` manifest needs `nifler` for
+parsing, but not `nimony` or `pnak`. A task body with arbitrary NimScript is
+rejected instead of being evaluated. `nimk run` never runs tasks: use `nimk task
+<name>`.
 
 Global flags: `--json --quiet --yes --no-skills --skills --force --dry-run
 --offline --deep --jobs N --deps-dir DIR`. `build` and `run` also accept
 `--release`, `--backend NAME` and `--bin-dir DIR`. `--dry-run` prints the
-planned commands without writing binaries or starting processes, for
-`build`/`run`/`task`. `task --quiet` silences nimk's status line but never the
-command output; `task --json` owns stdout and captures the task output.
-`build` rejects `-r`/`--run` and `-o:`/`--out:` compiler arguments: nimk owns
-the output path (use `binDir`). `j` produces `.js` and `w` produces `.wasm`;
-only `c`, `l`, and `n` are executable through `nimk run`.
+planned commands without writing binaries or starting the compiler, binary or
+task command, for `build`/`run`/`task`. Reading a `.nimk` still invokes `nifler`
+and may create a temporary NIF file. `task --quiet` silences nimk's status line
+but never the command output; `task --json` owns stdout and captures the task
+output. `build` rejects `-r`/`--run` (including valued forms) and `-o:`/`--out:`
+compiler arguments: nimk owns the output path (use `binDir`). Library app types
+(`--app:lib`, `--app:staticlib`) are rejected because they do not produce the
+promised executable. `j` produces `.js` and `w` produces `.wasm`; only `c`, `l`,
+and `n` are executable through `nimk run`.
 
 `nimk install` refuses a pre-existing `pnak.nif`: pnak gives it precedence over
 the manifest and, in pnak 0.1.0, drops the project's `srcDir` from

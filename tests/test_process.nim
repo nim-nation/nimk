@@ -1,4 +1,4 @@
-import std/[syncio, assertions, os, paths, dirs, tempfiles, strutils]
+import std/[syncio, assertions, os, paths, dirs, tempfiles, strutils, monotimes, times]
 import nimk/process
 
 {.feature: "assumeSync".}
@@ -42,6 +42,13 @@ check(quiet.code == 0 and quiet.output == "visible\n", "quiet still captures")
 
 let dry = runProcess("sh", @["-c", "exit 9"], tmp, dryRun = true)
 check(dry.code == 0 and dry.output.len == 0, "dry run starts no process")
+
+let backgroundStart = getMonoTime()
+let background = runProcess("sh", @["-c", "sleep 2 & printf before"], tmp, quiet = true)
+check(background.code == 0 and background.output == "before",
+      "child output is captured before a background process exits")
+check(getMonoTime() - backgroundStart < initDuration(seconds = 1),
+      "inherited stdout does not delay the direct child result")
 
 try:
   removeDir(path(tmp))

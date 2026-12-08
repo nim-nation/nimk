@@ -77,10 +77,16 @@ proc planFor*(root, nimony, bin, srcDir, binDir, backend: string;
 
 proc validateCompilerArgs*(args: seq[string]): Result[bool, NimkError] =
   for arg in args:
-    if arg == "-r" or arg == "--run":
+    if arg == "-r" or arg == "--run" or arg.startsWith("-r=") or
+       arg.startsWith("-r:") or arg.startsWith("--run=") or
+       arg.startsWith("--run:"):
       return err(usageError("nimony " & arg &
                             " would run the program during compilation; " &
                             "use `nimk run` instead"))
+    if (arg.startsWith("--app=") or arg.startsWith("--app:")) and
+       arg[6 .. ^1].toLowerAscii in ["lib", "staticlib"]:
+      return err(usageError("nimony " & arg &
+                            " does not produce an executable; build a library outside nimk"))
     if arg == "-o" or arg == "--out" or arg.startsWith("-o:") or
        arg.startsWith("-o=") or arg.startsWith("--out:") or
        arg.startsWith("--out="):

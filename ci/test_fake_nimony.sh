@@ -8,6 +8,10 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 nimk="$root/bin/nimk"
 [ -x "$nimk" ] || { echo "FAIL: build bin/nimk first"; exit 1; }
+nifler=$(command -v nifler || true)
+[ -n "$nifler" ] || { echo "FAIL: nifler is required for .nimk coverage"; exit 1; }
+PATH="$(dirname "$nifler"):$PATH"
+export PATH
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -27,6 +31,7 @@ for a in "$@"; do
   case "$a" in -o:*) out=${a#-o:} ;; esac
 done
 [ -n "$out" ] || exit 0
+[ "${FAKE_NIMONY_NO_ARTIFACT:-0}" = 1 ] && exit 0
 mkdir -p "$(dirname "$out")"
 cat > "$out" <<'BIN'
 #!/bin/sh
@@ -80,7 +85,7 @@ grep -Fq 'CALL <n> <-d:release>' "$log" ||
   { echo "FAIL: release/backend argv"; exit 1; }
 
 # nimk owns the output path: reject compiler -o overrides before nimony runs.
-calls=$(wc -l < "$log")
+calls=$(wc -l < "$log" | tr -d ' ')
 set +e
 "$nimk" build app -o:/tmp/escaping-output >/tmp/o 2>/tmp/e
 rc=$?
@@ -88,7 +93,7 @@ set -e
 [ "$rc" = 2 ] || { echo "FAIL: -o: status was $rc"; exit 1; }
 grep -Fq 'cannot replace nimk' /tmp/e ||
   { echo "FAIL: -o: diagnostic missing"; cat /tmp/e; exit 1; }
-[ "$((calls))" = "$(wc -l < "$log")" ] ||
+[ "$((calls))" = "$(wc -l < "$log" | tr -d ' ')" ] ||
   { echo "FAIL: -o: reached nimony"; exit 1; }
 [ ! -e /tmp/escaping-output ] || { echo "FAIL: -o: created artifact"; exit 1; }
 
@@ -105,17 +110,17 @@ printf '%s\n' "$out" | grep -q '"stdout":"ran <x>' ||
 
 # Dry run: no compiler, no binary.
 rm -rf dist
-calls=$(wc -l < "$log")
+calls=$(wc -l < "$log" | tr -d ' ')
 out=$("$nimk" build --dry-run)
 printf '%s\n' "$out" | grep -q 'would run:' ||
   { echo "FAIL: build --dry-run did not report"; exit 1; }
 [ ! -e dist ] || { echo "FAIL: build --dry-run wrote output"; exit 1; }
-[ "$((calls))" = "$(wc -l < "$log")" ] ||
+[ "$((calls))" = "$(wc -l < "$log" | tr -d ' ')" ] ||
   { echo "FAIL: build --dry-run ran nimony"; exit 1; }
 out=$("$nimk" run --dry-run app -- z)
 printf '%s\n' "$out" | grep -q "would run: .*/dist/app z" ||
   { echo "FAIL: run --dry-run did not report"; exit 1; }
-[ "$((calls))" = "$(wc -l < "$log")" ] ||
+[ "$((calls))" = "$(wc -l < "$log" | tr -d ' ')" ] ||
   { echo "FAIL: run --dry-run ran a process"; exit 1; }
 
 # A failing compiler propagates its status.
@@ -124,6 +129,16 @@ FAKE_NIMONY_EXIT=9 "$nimk" build app >/dev/null 2>&1
 rc=$?
 set -e
 [ "$rc" = 9 ] || { echo "FAIL: nimony exit status was $rc, expected 9"; exit 1; }
+
+# Exit zero without the promised artifact is still a failed build.
+rm -f dist/app
+set +e
+FAKE_NIMONY_NO_ARTIFACT=1 "$nimk" build app >/tmp/o 2>/tmp/e
+rc=$?
+set -e
+[ "$rc" = 1 ] || { echo "FAIL: missing artifact status was $rc"; exit 1; }
+grep -Fq 'did not produce' /tmp/e ||
+  { echo "FAIL: missing artifact diagnostic"; cat /tmp/e; exit 1; }
 
 # task: list, inline command, block echo, JSON, unsupported and exit status.
 out=$("$nimk" task)
@@ -152,5 +167,26 @@ set -e
 # Tasks need no toolchain at all.
 out=$(env -u NIMK_TOOLCHAIN PATH=/usr/bin:/bin "$nimk" task greet)
 [ "$out" = "hola" ] || { echo "FAIL: task without toolchain: $out"; exit 1; }
+
+# A .nimk manifest uses nifler for parsing, but still needs no nimony/pnak.
+cat > app.nimk <<'EOF'
+version = "0.1.0"
+srcDir = "src"
+bin = @["app"]
+binDir = "dist"
+task greet, "saluda", "echo hola"
+task prepare, "prepara", "printf nimk"
+EOF
+out=$("$nimk" task greet)
+[ "$out" = "hola" ] || { echo "FAIL: .nimk task: $out"; exit 1; }
+out=$("$nimk" task --dry-run prepare)
+[ "$out" = "would run: printf nimk" ] ||
+  { echo "FAIL: .nimk task dry-run: $out"; exit 1; }
+calls=$(wc -l < "$log" | tr -d ' ')
+out=$("$nimk" build --dry-run --json)
+printf '%s\n' "$out" | grep -q '"dryRun":true' ||
+  { echo "FAIL: .nimk build dry-run: $out"; exit 1; }
+[ "$calls" = "$(wc -l < "$log" | tr -d ' ')" ] ||
+  { echo "FAIL: .nimk build dry-run ran nimony"; exit 1; }
 
 echo "ok: fake nimony build/run/task integration"

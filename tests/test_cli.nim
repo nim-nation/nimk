@@ -33,7 +33,10 @@ check(p.get(Parsed()).opts.release, "run release before bin")
 check(p.get(Parsed()).opts.rest == @["app"], "run release bin")
 
 p = parseArgs(@["run", "app", "-d:release"])
-check(p.get(Parsed()).opts.release, "-d:release alias")
+o = p.get(Parsed()).opts
+check(not o.release, "-d:release stays a compiler argument")
+check(o.compilerArgs == @["-d:release"], "-d:release keeps its argument position")
+check(o.rest == @["app"], "-d:release does not become the bin")
 
 p = parseArgs(@["task", "greet", "-x", "a b"])
 check(p.isOk, "parse task")

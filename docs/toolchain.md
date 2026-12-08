@@ -17,7 +17,9 @@ toolchain at all. The build backend is the first nimony argument: `c`
 (default), `l`, `n`, `w` or `j`, and the output goes under `binDir` (`bin/` by
 default). `c`, `l` and `n` are runnable; `j` appends `.js`, `w` appends
 `.wasm`, and `nimk run` rejects both. nimk forces the final `-o:` and rejects
-`-r`/`--run` and user `-o:`/`--out:` overrides.
+`-r`/`--run` (including valued forms) and user `-o:`/`--out:` overrides.
+Library app types are rejected because they do not create the declared
+executable. A zero compiler exit without the expected artifact is an error.
 
 Versions come from `--version`; the minimum accepted pnak is `0.1.0`.
 `nimk doctor` prints both paths and versions and is available as JSON.
