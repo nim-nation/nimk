@@ -8,6 +8,18 @@ import std/[os, paths, dirs, result, strutils, syncio]
 import ./errors
 
 type
+  TaskKind* = enum
+    taskUnsupported
+    taskCommand
+    taskEcho
+
+  Task* = object
+    name*: string
+    description*: string
+    kind*: TaskKind
+    body*: string
+    line*: int
+
   Requirement* = object
     spec*: string
     url*: string
@@ -23,6 +35,10 @@ type
     description*: string
     license*: string
     srcDir*: string
+    binDir*: string
+    backend*: string
+    bins*: seq[string]
+    tasks*: seq[Task]
     ## nimk-only: "nimony" (default) or "nim". Never copied to .nimble.
     compiler*: string
     compilerRequirement*: string
@@ -33,6 +49,17 @@ type
     value: string
     start: int
     finish: int
+    closed: bool
+
+  ExprTokenKind = enum
+    etkString
+    etkLPar
+    etkRPar
+    etkComma
+
+  ExprToken = object
+    kind: ExprTokenKind
+    value: string
 
 func isUrl*(s: string): bool =
   s.find("://") >= 0 or s.startsWith("git@") or s.startsWith("file:")
@@ -76,14 +103,47 @@ proc parseRequirement*(spec: string): Requirement =
   else:
     result.name = if stem.len > 0: stem else: "package"
 
+func stripComment*(line: string): string =
+  ## Drop a Nim `#` comment, keeping `#` inside string literals intact.
+  result = ""
+  var i = 0
+  var inString = false
+  while i < line.len:
+    let c = line[i]
+    if inString:
+      result.add c
+      if c == '\\' and i + 1 < line.len:
+        result.add line[i + 1]
+        inc i
+      elif c == '"':
+        inString = false
+    elif c == '"':
+      inString = true
+      result.add c
+    elif c == '#':
+      break
+    else:
+      result.add c
+    inc i
+
 proc scanQuoted(line: string): seq[Quoted] =
   result = @[]
   var i = 0
   while i < line.len:
+    if line[i] == '#':
+      break
     if line[i] == '"':
       let start = i
+      if i + 2 < line.len and line[i + 1] == '"' and line[i + 2] == '"':
+        # Raw/triple-quoted strings are valid Nim but outside the literal
+        # subset. Mark the rest invalid instead of splitting it into normal
+        # strings (which used to make `"""a"""` look like three operands).
+        result.add Quoted(value: "", start: start, finish: line.len,
+                          closed: false)
+        break
       inc i
       var v = ""
+      var closed = false
       while i < line.len:
         let c = line[i]
         if c == '\\' and i + 1 < line.len:
@@ -98,51 +158,492 @@ proc scanQuoted(line: string): seq[Quoted] =
           i += 2
         elif c == '"':
           inc i
+          closed = true
           break
         else:
           v.add c
           inc i
-      result.add Quoted(value: v, start: start, finish: i)
+      result.add Quoted(value: v, start: start, finish: i, closed: closed)
     else:
       inc i
+
+func isAssignment(t, key: string): bool =
+  if not t.startsWith(key):
+    return false
+  let rest = t[key.len .. t.len - 1].strip
+  rest.startsWith("=") or rest.startsWith(":")
+
+func indentOf(line: string): int =
+  result = 0
+  while result < line.len and line[result] in {' ', '\t'}:
+    inc result
+
+func taskName(rest: string): string =
+  var i = 0
+  while i < rest.len and rest[i] notin {' ', '\t', ',', ':'}:
+    inc i
+  if i > 0:
+    result = rest[0 ..< i]
+  else:
+    result = ""
+
+proc skipWs(s: string; i: var int) =
+  while i < s.len and s[i] in {' ', '\t'}:
+    inc i
+
+proc scanStringExprTokens(s: string; start: int;
+                           tokens: var seq[ExprToken]): bool =
+  ## Tokenize the literal-only subset of a Nim expression. Anything dynamic
+  ## (identifiers, operators, calls other than grouping parentheses) fails.
+  var i = start
+  while i < s.len:
+    let c = s[i]
+    if c in {' ', '\t', '\n', '\r'}:
+      inc i
+    elif c == '(':
+      tokens.add ExprToken(kind: etkLPar)
+      inc i
+    elif c == ')':
+      tokens.add ExprToken(kind: etkRPar)
+      inc i
+    elif c == ',':
+      tokens.add ExprToken(kind: etkComma)
+      inc i
+    elif c == '"':
+      let qs = scanQuoted(s[i .. ^1])
+      if qs.len == 0 or qs[0].start != 0 or not qs[0].closed:
+        return false
+      tokens.add ExprToken(kind: etkString, value: qs[0].value)
+      i += qs[0].finish
+    else:
+      return false
+  true
+
+proc parseGroupedString(tokens: seq[ExprToken]; pos: var int; finish: int;
+                        value: var string; callOperand = false): bool =
+  ## One string literal, optionally wrapped in grouping parentheses. A comma
+  ## inside parentheses makes a tuple, which is not a string operand. In a
+  ## call argument list, parentheses are only grouping and commas split
+  ## arguments, so the caller must pass the expression without its outer
+  ## call parentheses.
+  if pos >= finish:
+    return false
+  if tokens[pos].kind == etkString:
+    value = tokens[pos].value
+    inc pos
+    # Adjacent strings are a nested command, never more operands.
+    if pos < finish and tokens[pos].kind == etkString:
+      return false
+    return true
+  if tokens[pos].kind != etkLPar:
+    return false
+  inc pos
+  if not parseGroupedString(tokens, pos, finish, value, callOperand):
+    return false
+  if pos >= finish or tokens[pos].kind != etkRPar:
+    return false
+  inc pos
+  if pos < finish and tokens[pos].kind == etkString:
+    return false
+  true
+
+proc parseLiteralOperands(tokens: seq[ExprToken]; start, finish: int;
+                          values: var seq[string];
+                          callArgs = false): bool =
+  ## Comma-separated string operands. `echo "a" "b"` (a nested command) and
+  ## tuple operands are rejected instead of being flattened by accident.
+  var pos = start
+  if pos >= finish:
+    return false
+  while pos < finish:
+    var value = ""
+    if not parseGroupedString(tokens, pos, finish, value, callArgs):
+      return false
+    values.add value
+    if pos >= finish:
+      break
+    if tokens[pos].kind != etkComma:
+      return false
+    inc pos
+    if pos >= finish:
+      break # trailing comma
+  true
+
+proc parseDirectLiterals(tokens: seq[ExprToken]; start, finish: int;
+                         values: var seq[string]): bool =
+  ## `requires` accepts direct string arguments only: parentheses would make a
+  ## grouped/tupled expression and nifler does not expose those as arguments.
+  var pos = start
+  if pos >= finish:
+    return true
+  while pos < finish:
+    if tokens[pos].kind != etkString:
+      return false
+    values.add tokens[pos].value
+    inc pos
+    if pos >= finish:
+      break
+    if tokens[pos].kind != etkComma:
+      return false
+    inc pos
+    if pos >= finish:
+      break # trailing comma
+  true
+
+proc matchingCallParen(tokens: seq[ExprToken]; start: int): int =
+  ## For `name(...)`, return the closing paren that matches `tokens[start]`.
+  result = -1
+  if start >= tokens.len or tokens[start].kind != etkLPar:
+    return
+  var depth = 0
+  var i = start
+  while i < tokens.len:
+    case tokens[i].kind
+    of etkLPar: inc depth
+    of etkRPar:
+      dec depth
+      if depth == 0:
+        return i
+    else: discard
+    inc i
+
+proc literalOperands(expr: string; isCall: bool;
+                     values: var seq[string]): bool =
+  var tokens: seq[ExprToken] = @[]
+  if not scanStringExprTokens(expr, 0, tokens):
+    return false
+  if isCall:
+    let close = matchingCallParen(tokens, 0)
+    if close < 0 or close != tokens.len - 1:
+      return false
+    return parseLiteralOperands(tokens, 1, close, values, true)
+  parseLiteralOperands(tokens, 0, tokens.len, values)
+
+proc directLiteralOperands(expr: string; isCall: bool;
+                           values: var seq[string]): bool =
+  var tokens: seq[ExprToken] = @[]
+  if not scanStringExprTokens(expr, 0, tokens):
+    return false
+  if isCall:
+    let close = matchingCallParen(tokens, 0)
+    if close < 0 or close != tokens.len - 1:
+      return false
+    return parseDirectLiterals(tokens, 1, close, values)
+  parseDirectLiterals(tokens, 0, tokens.len, values)
+
+proc bracketDelta(s: string): int =
+  result = 0
+  var inString = false
+  var i = 0
+  while i < s.len:
+    let c = s[i]
+    if inString:
+      if c == '\\' and i + 1 < s.len:
+        inc i
+      elif c == '"':
+        inString = false
+    elif c == '"':
+      inString = true
+    elif c in {'[', '(', '{'}:
+      inc result
+    elif c in {']', ')', '}'}:
+      dec result
+    inc i
+
+proc collectContinuation(lines: seq[string]; i: int; first: string):
+    tuple[text: string; next: int] =
+  ## Collect a top-level expression's indented or bracketed continuation.
+  result = (text: "", next: i + 1)
+  let base = indentOf(lines[i])
+  var parts = @[first.strip]
+  var depth = bracketDelta(first)
+  var j = i + 1
+  while j < lines.len:
+    if lines[j].strip.len == 0:
+      if depth > 0:
+        inc j
+        continue
+      break
+    let code = stripComment(lines[j]).strip
+    let previous = parts[^1].strip
+    let continuedOperator = previous.len > 0 and
+      previous[^1] in {'&', '+', '*', '/', ',', '=', '(', '[', '{'}
+    if depth <= 0 and indentOf(lines[j]) <= base and not continuedOperator:
+      break
+    parts.add code
+    depth += bracketDelta(code)
+    inc j
+  (text: parts.join(" "), next: j)
+
+proc assignmentTail(line, key: string): tuple[ok: bool; value: string] =
+  let code = stripComment(line).strip
+  if not code.startsWith(key):
+    return (false, "")
+  var rest = code[key.len .. ^1]
+  if rest.len > 0 and rest[0] notin {' ', '\t', '=', ':'}:
+    return (false, "")
+  rest = rest.strip
+  if rest.startsWith("="):
+    return (true, rest[1 .. ^1].strip)
+  if rest.startsWith(":"):
+    return (true, rest[1 .. ^1].strip)
+  (false, "")
+
+proc allClosed(qs: seq[Quoted]): bool =
+  for q in qs:
+    if not q.closed:
+      return false
+  true
+
+func withoutTrailingSemi(s: string): string =
+  ## NIF treats a final `;` as a statement terminator, not as part of the
+  ## expression. Only one is accepted; `a; b` stays invalid for this reader.
+  result = s.strip
+  if result.endsWith(";"):
+    result.setLen(result.len - 1)
+    result = result.strip
+
+proc parseStringExpr(expr: string): tuple[ok: bool; value: string] =
+  let s = expr.strip
+  if s.len == 0 or s[0] != '"':
+    return (false, "")
+  let qs = scanQuoted(s)
+  if qs.len == 1 and qs[0].start == 0 and qs[0].finish == s.len and
+      qs[0].closed:
+    return (true, qs[0].value)
+  (false, "")
+
+proc parseBinExpr(expr: string; values: var seq[string]): bool =
+  ## The accepted forms are `"a"`, `["a", "b"]` and `@["a", "b"]`.
+  ## Dynamic expressions are rejected atomically.
+  let s = expr.strip
+  if s.len == 0:
+    return false
+  var i = 0
+  if s[i] == '"':
+    let one = parseStringExpr(s)
+    if not one.ok:
+      return false
+    values.add one.value
+    return true
+  if s[i] == '@':
+    inc i
+    skipWs(s, i)
+  if i >= s.len or s[i] != '[':
+    return false
+  inc i
+  while true:
+    skipWs(s, i)
+    if i >= s.len:
+      return false
+    if s[i] == ']':
+      inc i
+      break
+    if s[i] != '"':
+      return false
+    let qs = scanQuoted(s[i .. ^1])
+    if qs.len == 0 or qs[0].start != 0 or not qs[0].closed:
+      return false
+    values.add qs[0].value
+    i += qs[0].finish
+    skipWs(s, i)
+    if i < s.len and s[i] == ',':
+      inc i
+    elif i < s.len and s[i] == ']':
+      inc i
+      break
+    else:
+      return false
+  skipWs(s, i)
+  i == s.len
+
+proc taskBodyExpr(line: string; t: var Task) =
+  let s = stripComment(line).strip
+  if s.len == 0:
+    return
+  var head = ""
+  var start = -1
+  if s == "exec" or (s.startsWith("exec") and s.len > 4 and
+                     s[4] in {' ', '\t', '('}):
+    head = "exec"
+    start = 4
+  elif s == "echo" or (s.startsWith("echo") and s.len > 4 and
+                       s[4] in {' ', '\t', '('}):
+    head = "echo"
+    start = 4
+  if start < 0:
+    return
+  # `echo(...)` is a call: commas split arguments. `echo (...)` is a command:
+  # the parenthesized expression is one operand and a comma would make a
+  # tuple, which is not an executable literal operand.
+  let isCall = start < s.len and s[start] == '('
+  var values: seq[string] = @[]
+  if not literalOperands(s[start .. ^1], isCall, values):
+    return
+  if head == "exec":
+    if values.len == 1:
+      t.kind = taskCommand
+      t.body = values[0]
+  elif values.len > 0:
+    t.kind = taskEcho
+    for value in values:
+      t.body.add value
+
+proc parseTaskAt*(lines: seq[string]; i: var int; lineNo: int): Task =
+  ## Parse one `task` declaration starting at `lines[i]`. The caller advances
+  ## `i` past the block body so nested manifest-looking lines stay inert.
+  let line = lines[i]
+  let code = stripComment(line)
+  let t = code.strip
+  result = Task(line: lineNo)
+  if not (t == "task" or t.startsWith("task ") or t.startsWith("task\t")):
+    return
+  var rest = t[4 .. ^1].strip
+  var p = 0
+  let nameStart = p
+  while p < rest.len and rest[p] notin {' ', '\t', ',', ':'}:
+    inc p
+  if p == nameStart:
+    return
+  result.name = rest[nameStart ..< p]
+  skipWs(rest, p)
+  if p >= rest.len or rest[p] != ',':
+    return
+  inc p
+  skipWs(rest, p)
+  if p >= rest.len or rest[p] != '"':
+    return
+  let descriptionQuoted = scanQuoted(rest[p .. ^1])
+  if descriptionQuoted.len == 0 or descriptionQuoted[0].start != 0:
+    return
+  result.description = descriptionQuoted[0].value
+  p += descriptionQuoted[0].finish
+  skipWs(rest, p)
+  if p < rest.len and rest[p] == ',':
+    inc p
+    skipWs(rest, p)
+    if p >= rest.len or rest[p] != '"':
+      return
+    let commandQuoted = scanQuoted(rest[p .. ^1])
+    if commandQuoted.len != 1 or commandQuoted[0].start != 0:
+      return
+    p += commandQuoted[0].finish
+    skipWs(rest, p)
+    if p < rest.len and rest[p] == ';':
+      inc p
+      skipWs(rest, p)
+    if p == rest.len:
+      result.kind = taskCommand
+      result.body = commandQuoted[0].value
+    return
+  if p >= rest.len or rest[p] != ':':
+    return
+  inc p
+  let inline = rest[p .. ^1].strip
+  var bodyLines: seq[string] = @[]
+  if inline.len > 0:
+    bodyLines.add inline
+  let baseIndent = indentOf(line)
+  var j = i + 1
+  while j < lines.len:
+    if lines[j].strip.len == 0:
+      inc j
+      continue
+    if indentOf(lines[j]) <= baseIndent:
+      break
+    bodyLines.add lines[j]
+    inc j
+  i = j - 1
+  var statements: seq[string] = @[]
+  var k = 0
+  while k < bodyLines.len:
+    let s = stripComment(bodyLines[k]).strip
+    if s.len == 0:
+      inc k
+      continue
+    let collected = collectContinuation(bodyLines, k, s)
+    var statement = collected.text
+    # A trailing semicolon terminates one statement; an inner semicolon
+    # still makes the body unsupported.
+    if statement.endsWith(";"):
+      statement.setLen(statement.len - 1)
+      statement = statement.strip
+    statements.add statement
+    k = collected.next
+  if statements.len == 1:
+    taskBodyExpr(statements[0], result)
+  # Multiple statements and arbitrary NimScript stay unsupported.
 
 proc parseManifestText*(text, p: string): Manifest =
   result = Manifest(path: p)
   let (_, nm, _) = splitFile(path(p))
   result.name = $nm
   let lines = text.splitLines()
-  for i in 0 ..< lines.len:
+  var i = 0
+  while i < lines.len:
     let line = lines[i]
-    let t = line.strip
-    if t.len == 0:
+    if indentOf(line) > 0:
+      inc i
       continue
-    if t.startsWith("requires"):
-      for q in scanQuoted(line):
-        var r = parseRequirement(q.value)
-        if r.name == "nim":
-          result.compilerRequirement = r.spec
-        elif r.name.len > 0:
-          r.line = i + 1
-          result.requires.add r
-    elif t.startsWith("srcDir"):
-      let qs = scanQuoted(line)
-      if qs.len > 0:
-        result.srcDir = qs[0].value
-    elif t.startsWith("version") and result.version.len == 0:
-      let eq = t.find('=')
-      if eq >= 0:
-        let qs = scanQuoted(t[eq + 1 .. t.len - 1])
-        if qs.len > 0:
-          result.version = qs[0].value
-    elif t.startsWith("author") and result.author.len == 0:
-      let qs = scanQuoted(t)
-      if qs.len > 0: result.author = qs[0].value
-    elif t.startsWith("description") and result.description.len == 0:
-      let qs = scanQuoted(t)
-      if qs.len > 0: result.description = qs[0].value
-    elif t.startsWith("license") and result.license.len == 0:
-      let qs = scanQuoted(t)
-      if qs.len > 0: result.license = qs[0].value
+    let code = stripComment(line)
+    let t = code.strip
+    if t.len == 0:
+      inc i
+      continue
+    if t == "task" or t.startsWith("task ") or t.startsWith("task\t"):
+      result.tasks.add parseTaskAt(lines, i, i + 1)
+      inc i
+      continue
+    if t == "requires" or t.startsWith("requires ") or
+       t.startsWith("requires\t") or t.startsWith("requires("):
+      let isCall = t.len > 8 and t[8] == '('
+      let first = t[8 .. ^1]
+      let collected = collectContinuation(lines, i, first)
+      let expr = withoutTrailingSemi(collected.text)
+      var specs: seq[string] = @[]
+      if directLiteralOperands(expr, isCall, specs):
+        for spec in specs:
+          var r = parseRequirement(spec)
+          if r.name == "nim":
+            result.compilerRequirement = r.spec
+          elif r.name.len > 0:
+            r.line = i + 1
+            result.requires.add r
+      i = collected.next
+      continue
+    var matched = false
+    for key in ["name", "version", "author", "description", "license",
+                "srcDir", "binDir", "backend", "compiler", "bin"]:
+      let tail = assignmentTail(line, key)
+      if tail.ok:
+        matched = true
+        let collected = collectContinuation(lines, i, tail.value)
+        let valueText = withoutTrailingSemi(collected.text)
+        if key == "bin":
+          var values: seq[string] = @[]
+          if parseBinExpr(valueText, values):
+            result.bins = values
+          else:
+            result.bins = @[]
+        else:
+          let value = parseStringExpr(valueText)
+          case key
+          of "name": result.name = (if value.ok: value.value else: "")
+          of "version": result.version = (if value.ok: value.value else: "")
+          of "author": result.author = (if value.ok: value.value else: "")
+          of "description":
+            result.description = (if value.ok: value.value else: "")
+          of "license": result.license = (if value.ok: value.value else: "")
+          of "srcDir": result.srcDir = (if value.ok: value.value else: "")
+          of "binDir": result.binDir = (if value.ok: value.value else: "")
+          of "backend": result.backend = (if value.ok: value.value else: "")
+          of "compiler": result.compiler = (if value.ok: value.value else: "")
+          else: discard
+        i = collected.next
+        break
+    if matched:
+      continue
+    inc i
 
 proc parseManifest*(p: string): Result[Manifest, NimkError] =
   try:
@@ -210,6 +711,8 @@ proc removeRequire*(p, name: string): Result[bool, NimkError] =
       var keep: seq[Quoted] = @[]
       var removed = false
       for q in qs:
+        if not q.closed:
+          continue
         if deriveName(q.value) == name:
           removed = true
         else:

@@ -30,3 +30,10 @@
   text, not a pnak call. Keep them out of the toolchain resolution list.
 - `--dry-run` writes nothing and starts no process (`exposeNimble` is skipped,
   `runProcess` returns early). The fake-pnak test asserts both.
+- `nimk build`/`nimk run` invoke `nimony` with an argv array, never a shell.
+  They need `nimony`, not pnak. `nimk task` executes one declared
+  `exec "..."`/`echo "..."` body through `startProcess` argv; arbitrary
+  NimScript task bodies are rejected, not evaluated.
+- `build` forces the final `-o:` output and rejects `-r`/`--run` and user
+  `-o:`/`--out:` overrides; `run` rejects non-executable backends (`j`, `w`).
+  `j` produces `.js`, `w` produces `.wasm`; only `c`, `l`, and `n` are runnable.
