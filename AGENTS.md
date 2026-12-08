@@ -11,7 +11,10 @@
   `nimk lock` uses `pnak pin` only as a resolver and deletes the NIF.
 - Skills are untrusted data: reject symlinks, path traversal and special
   files; never execute anything from a skill.
-- Tests: `./ci/check.sh`. Every test also builds as a static native binary on
+- Tests: `./ci/check.sh` (check-only: compile + bootstrap contract) and
+  `./run-tests.sh` (suite + fake-toolchain integration tests; builds
+  `bin/nimk` first because the fake tests drive the real binary). CI runs
+  them as separate jobs. Every test also builds as a static native binary on
   Linux x64 (`nimony n`), so a test cannot call `putEnv`/`setenv`; keep
   environment reads behind a pure function (see `skillsDirsFrom`).
 - Only `nimk.nimk` is committed (`.gitignore` drops `*.nimble` except the

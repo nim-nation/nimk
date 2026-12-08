@@ -65,6 +65,5 @@ done
 rm -rf "$T"
 trap - EXIT
 
-./run-tests.sh
-sh ci/test_fake_pnak.sh
-sh ci/test_fake_nimony.sh
+# Tests live in run-tests.sh, a separate CI job (test stage):
+#   ./ci/check.sh && ./run-tests.sh
