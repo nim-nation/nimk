@@ -4,7 +4,8 @@
   pnak, writes `nimk.lock.nimble` and calls `pnak`. It never runs
   `git clone/fetch/checkout`; only `rev-parse` and `remote get-url` to record
   commits.
-- No shell. `process.nim` uses `startProcess` with an argv array; never
+- No shell. `process.nim` executes argv arrays; captured POSIX children use
+  `fork`/`execvp` and inherited-stream children use `startProcess`, never
   `execCommand`/`execProcess` (its default includes `poEvalCommand`).
 - Do not generate `pnak.nif`: pnak 0.1.0 drops `srcDir` when fetching from it.
   `nimk lock` uses `pnak pin` only as a resolver and deletes the NIF.
@@ -28,5 +29,17 @@
   new package configuration goes there, not into a new file.
 - `nimk nimble` and `nimk init` must run without a toolchain: rendering is
   text, not a pnak call. Keep them out of the toolchain resolution list.
-- `--dry-run` writes nothing and starts no process (`exposeNimble` is skipped,
-  `runProcess` returns early). The fake-pnak test asserts both.
+- `--dry-run` writes no build output and starts no compiler, binary or task
+  command (`exposeNimble` is skipped and `runProcess` returns early). Reading a
+  `.nimk` still invokes `nifler` and may create a temporary NIF file. The fake
+  pnak/nimony tests assert the command-level guarantees.
+- `nimk build`/`nimk run` invoke `nimony` with an argv array, never a shell.
+  They need `nimony`, not pnak. `nimk task` executes one declared
+  `exec "..."`/`echo "..."` body with an argv array; arbitrary NimScript task
+  bodies are rejected, not evaluated. `.nimble` tasks need no toolchain;
+  `.nimk` tasks need `nifler` for parsing.
+- `build` forces the final `-o:` output and rejects `-r`/`--run` (including
+  valued forms), user `-o:`/`--out:` overrides and library app types. A zero
+  compiler exit without the expected artifact is a failure. `run` rejects
+  non-executable backends (`j`, `w`).
+  `j` produces `.js`, `w` produces `.wasm`; only `c`, `l`, and `n` are runnable.

@@ -6,8 +6,16 @@ only manifest in the tree is `hello.nimk`.
 ```sh
 cd examples/hello
 nimk install            # renders hello.nimble, runs pnak fetch
-nimony c -r src/hello.nim
+nimk build               # compiles bin/hello with nimony
+nimk run                 # builds and runs bin/hello
+nimk task greet          # runs the task declared in hello.nimk
 nimk doctor
+```
+
+`nimk run` with arguments passes them to the program:
+
+```sh
+nimk run -- --verbose input.txt
 ```
 
 `nimk nimble` writes `hello.nimble` next to the manifest if a tool needs the

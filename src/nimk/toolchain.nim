@@ -56,6 +56,24 @@ proc resolveToolchain*(): Result[Toolchain, NimkError] =
                          " (pnak parses .nimble through nifler)"))
   result = ok(Toolchain(binDir: dir, nimony: nimony, pnak: pnak, nifler: nifler))
 
+proc resolveNimony*(): Result[Toolchain, NimkError] =
+  ## Compiler lookup for build/run. pnak is deliberately not required: `nimk
+  ## build` only needs nimony (and nifler when the manifest is .nimk).
+  var dir = getEnv("NIMK_TOOLCHAIN")
+  if dir.len > 0:
+    try:
+      dir = $absolutePath(path(dir))
+    except:
+      discard
+    let nimony = exeIn(dir, "nimony")
+    if fileExists(nimony):
+      return ok(Toolchain(binDir: dir, nimony: nimony))
+    return err(toolError("nimony not found in " & dir))
+  let nimony = findExe("nimony")
+  if nimony.len == 0:
+    return err(toolError("nimony not found on PATH; set NIMK_TOOLCHAIN"))
+  result = ok(Toolchain(binDir: $parentDir(path(nimony)), nimony: nimony))
+
 proc parseVersion(s: string): tuple[major, minor, patch: int] =
   result = (0, 0, 0)
   let parts = s.split('.')

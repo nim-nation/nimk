@@ -19,13 +19,20 @@ const
   nimkOnlyKeys* = ["name", "compiler"]
   defaultCompiler* = "nimony"
 
-type
-  NimkTag = enum
-    StmtsT = (0, "stmts")
-    AsgnT = (1, "asgn")
-    CmdT = (2, "cmd")
-    CallT = (3, "call")
+const
+  ## nifler registers tag names as it parses, so ids are first-seen order,
+  ## not a fixed enum. Read the names instead of casting ordinals.
+  StmtsTag = "stmts"
+  AsgnTag = "asgn"
+  CmdTag = "cmd"
+  CallTag = "call"
+  PrefixTag = "prefix"
+  BracketTag = "bracket"
+  ParTag = "par"
+  InfixTag = "infix"
+  TupTag = "tup"
 
+type
   PreparedManifest* = object
     source*: string
     ## Manifest that pnak reads: <pkg>.nimble, or the .nimble itself.
@@ -36,9 +43,12 @@ type
     existed*: bool
     backup*: string
 
-func tagId(k: NimkTag): TagId = TagId(uint32(k) + 1'u32)
-func nimkTag(n: Cursor): NimkTag =
-  cast[NimkTag](uint32(n.cursorTagId) - 1'u32)
+proc nodeTag(n: Cursor): string =
+  if n.kind == TagLit:
+    let tp = n.tags
+    if tp != nil:
+      return tp.tagName(n.cursorTagId)
+  ""
 
 proc niflerPath(): string =
   let env = getEnv("NIMK_TOOLCHAIN")
@@ -63,50 +73,254 @@ proc addAsgn(m: var Manifest; key, value: string) =
   of "description": m.description = value
   of "license": m.license = value
   of "srcDir": m.srcDir = value
+  of "binDir": m.binDir = value
+  of "backend": m.backend = value
   of "compiler": m.compiler = value
   else: discard
+
+proc readLiteralStrings(n: var Cursor; dest: var seq[string]): bool =
+  ## Read a string literal or a bracket array (optionally behind `@`).
+  ## Anything dynamic is reported as false instead of being half-read.
+  if n.kind == StrLit:
+    dest.add strVal(n)
+    inc n
+    return true
+  if n.kind != TagLit:
+    n.skip
+    return false
+  if n.nodeTag == BracketTag:
+    var ok = true
+    n.loopInto:
+      if n.kind == StrLit:
+        dest.add strVal(n)
+        inc n
+      else:
+        ok = false
+        n.skip
+    return ok
+  if n.nodeTag == PrefixTag:
+    # `@["a", "b"]` is a prefix `@` node around a bracket array.
+    var isAt = false
+    n.into:
+      if n.kind == Ident and strVal(n) == "@":
+        isAt = true
+        inc n
+      if isAt:
+        if not readLiteralStrings(n, dest):
+          isAt = false
+      else:
+        while n.hasMore:
+          n.skip
+    return isAt
+  n.skip
+  false
+
+proc clearAsgn(m: var Manifest; key: string) =
+  case key
+  of "name": m.name = ""
+  of "version": m.version = ""
+  of "author": m.author = ""
+  of "description": m.description = ""
+  of "license": m.license = ""
+  of "srcDir": m.srcDir = ""
+  of "binDir": m.binDir = ""
+  of "backend": m.backend = ""
+  of "compiler": m.compiler = ""
+  else: discard
+
+proc readAsgnValue(n: var Cursor; m: var Manifest; key: string) =
+  if key == "bin":
+    # Assignment replaces the previous value, and a dynamic expression must
+    # never leave a partially extracted list behind.
+    var values: seq[string] = @[]
+    if readLiteralStrings(n, values):
+      m.bins = values
+    else:
+      m.bins = @[]
+  elif n.kind == StrLit:
+    var value = ""
+    if readStr(n, value):
+      m.addAsgn(key, value)
+    else:
+      m.clearAsgn(key)
+  else:
+    m.clearAsgn(key)
+    n.skip
+  # A NIF statement is exactly one value. If anything trails it (a malformed
+  # tail or a malformed `task`), the assignment must not be half-applied.
+  if n.hasMore:
+    if key == "bin":
+      m.bins = @[]
+    else:
+      m.clearAsgn(key)
+    while n.hasMore:
+      n.skip
+
+proc readStringGroup(n: var Cursor; values: var seq[string]): bool =
+  ## One string literal, or a parenthesized/tupled group of string literals.
+  if n.kind == StrLit:
+    values.add strVal(n)
+    inc n
+    return true
+  if n.kind == TagLit and n.nodeTag == ParTag:
+    var ok = true
+    n.loopInto:
+      if not readStringGroup(n, values):
+        ok = false
+    return ok
+  n.skip
+  false
+
+proc readTaskOperands(n: var Cursor; values: var seq[string]): bool =
+  ## Read the operands of an `echo`/`exec` command or call. Direct operands
+  ## are comma-separated arguments; a `(cmd ...)` child would be a nested
+  ## command and is rejected rather than silently flattened.
+  var ok = true
+  while n.hasMore:
+    if not readStringGroup(n, values):
+      ok = false
+  ok
+
+proc applyTaskExpr(n: var Cursor; t: var Task; allowBareLiteral: bool): bool =
+  ## Consume one task expression and classify it without evaluating NimScript.
+  if n.kind == StrLit:
+    if allowBareLiteral:
+      t.kind = taskCommand
+      t.body = strVal(n)
+    inc n
+    return allowBareLiteral
+  if n.kind != TagLit:
+    n.skip
+    return false
+  case n.nodeTag
+  of CmdTag, CallTag:
+    var head = ""
+    var values: seq[string] = @[]
+    var ok = true
+    n.into:
+      if n.kind == Ident:
+        head = strVal(n)
+        inc n
+      else:
+        ok = false
+        n.skip
+      if not readTaskOperands(n, values):
+        ok = false
+    if ok and head == "exec" and values.len == 1:
+      t.kind = taskCommand
+      t.body = values[0]
+      return true
+    if ok and head == "echo" and values.len > 0:
+      t.kind = taskEcho
+      for v in values:
+        t.body.add v
+      return true
+    return false
+  else:
+    n.skip
+    return false
+
+proc readTaskBody(n: var Cursor; t: var Task) =
+  ## The body of a task is a `(stmts ...)` node. Only a single `exec "..."`
+  ## or `echo "..."` statement has an unambiguous argv/echo meaning.
+  var statements = 0
+  n.loopInto:
+    inc statements
+    if statements > 1:
+      t.kind = taskUnsupported
+      t.body = ""
+      n.skip
+      continue
+    if not applyTaskExpr(n, t, false):
+      t.kind = taskUnsupported
+      t.body = ""
+
+proc readTask(n: var Cursor): Task =
+  result = Task(line: int(rawLineInfo(n).line))
+  n.into:
+    inc n # `task`
+    if n.kind == Ident:
+      let info = rawLineInfo(n)
+      if info.isValid:
+        result.line = int(info.line)
+      result.name = strVal(n)
+      inc n
+    else:
+      n.skip
+    if n.kind == StrLit:
+      result.description = strVal(n)
+      inc n
+    else:
+      # Malformed tails such as `task t, "d" extra, "echo"` must not
+      # reinterpret a later string as the command.
+      result.kind = taskUnsupported
+      while n.hasMore:
+        n.skip
+      return
+    if not n.hasMore:
+      result.kind = taskUnsupported
+    elif n.kind == TagLit and n.nodeTag == StmtsTag:
+      readTaskBody(n, result)
+    else:
+      # nimble's third argument is an inline command literal. Calls,
+      # parenthesized expressions and arbitrary NimScript are not.
+      if n.kind == StrLit:
+        result.kind = taskCommand
+        result.body = strVal(n)
+        inc n
+      else:
+        result.kind = taskUnsupported
+        n.skip
+      if n.hasMore:
+        result.kind = taskUnsupported
+        result.body = ""
+      while n.hasMore:
+        n.skip
 
 proc parseNimkBuffer(buf: var TokenBuf; path: string): Manifest =
   result = Manifest(path: path, isNimk: true)
   let (_, nm, _) = splitFile(path(path))
   result.name = $nm
   var n = beginRead(buf)
-  if n.kind != TagLit or n.nimkTag != StmtsT:
+  if n.kind != TagLit or n.nodeTag != StmtsTag:
     return
   n.loopInto:
     if n.kind != TagLit:
       n.skip
       continue
-    case n.nimkTag
-    of AsgnT:
+    case n.nodeTag
+    of AsgnTag:
       n.into:
         if n.kind == Ident:
           let key = strVal(n)
           inc n
-          if n.kind == StrLit:
-            var value = ""
-            if readStr(n, value):
-              result.addAsgn(key, value)
-          else:
-            n.skip
+          readAsgnValue(n, result, key)
         else:
           n.skip
-    of CmdT, CallT:
+    of CmdTag, CallTag:
       var probe = n
       inc probe
       if probe.kind == Ident and strVal(probe) == "requires":
+        var specs: seq[string] = @[]
+        var onlyStrings = true
         n.into:
           inc n
           while n.hasMore:
-            var spec = ""
-            if readStr(n, spec):
-              var r = parseRequirement(spec)
-              if r.name == "nim":
-                result.compilerRequirement = r.spec
-              elif r.name.len > 0:
-                result.requires.add r
+            if n.kind == StrLit:
+              specs.add strVal(n)
+              inc n
             else:
+              onlyStrings = false
               n.skip
+        if onlyStrings:
+          for spec in specs:
+            var r = parseRequirement(spec)
+            if r.name == "nim":
+              result.compilerRequirement = r.spec
+            elif r.name.len > 0:
+              result.requires.add r
+      elif probe.kind == Ident and strVal(probe) == "task":
+        result.tasks.add readTask(n)
       else:
         n.skip
     else:
@@ -128,8 +342,33 @@ proc readLattice(m: Manifest): Manifest =
     b.put(m.license)
   b.field("srcDir"):
     b.put(m.srcDir)
+  b.field("binDir"):
+    b.put(m.binDir)
+  b.field("backend"):
+    b.put(m.backend)
   b.field("compiler"):
     b.put(m.compiler)
+  b.field("bins"):
+    b.arrayStart()
+    for bin in m.bins:
+      b.put(bin)
+    b.arrayEnd()
+  b.field("tasks"):
+    b.arrayStart()
+    for t in m.tasks:
+      b.objectStart()
+      b.field("name"):
+        b.put(t.name)
+      b.field("description"):
+        b.put(t.description)
+      b.field("kind"):
+        b.put(int64(ord(t.kind)))
+      b.field("body"):
+        b.put(t.body)
+      b.field("line"):
+        b.put(int64(t.line))
+      b.objectEnd()
+    b.arrayEnd()
   b.field("requires"):
     b.arrayStart()
     for r in m.requires:
@@ -144,7 +383,26 @@ proc readLattice(m: Manifest): Manifest =
   result.description = root{"description"}.getStr(m.description)
   result.license = root{"license"}.getStr(m.license)
   result.srcDir = root{"srcDir"}.getStr(m.srcDir)
+  result.binDir = root{"binDir"}.getStr(m.binDir)
+  result.backend = root{"backend"}.getStr(m.backend)
   result.compiler = root{"compiler"}.getStr(m.compiler)
+  result.bins = @[]
+  for el in elements(root{"bins"}):
+    let bin = el.getStr("")
+    if bin.len > 0:
+      result.bins.add bin
+  result.tasks = @[]
+  for el in elements(root{"tasks"}):
+    var t = Task()
+    t.name = el{"name"}.getStr("")
+    t.description = el{"description"}.getStr("")
+    let k = el{"kind"}.getInt(0)
+    if k >= int64(ord(low(TaskKind))) and k <= int64(ord(high(TaskKind))):
+      t.kind = TaskKind(k)
+    t.body = el{"body"}.getStr("")
+    t.line = int(el{"line"}.getInt(0))
+    if t.name.len > 0:
+      result.tasks.add t
   result.requires = @[]
   for el in elements(root{"requires"}):
     let spec = el.getStr("")
@@ -170,7 +428,7 @@ proc parseNimk*(path: string): Result[Manifest, NimkError] =
     return err(userError("nifler rejected " & path & ": " & run.output.strip))
   var buf: TokenBuf
   try:
-    buf = parseFromFile(outNif, sharedTags = createTags[NimkTag]())
+    buf = parseFromFile(outNif, denseLineInfo = true)
   except:
     try:
       removeDir(path(tmp))
@@ -195,25 +453,34 @@ proc nimblePathFor*(nimkPath: string): string =
   else:
     nimkPath
 
-func isBoilerplate(line, sourceName: string): bool =
-  ## The two comment lines `nimk init` writes are noise in the artifact.
-  let t = line.strip
-  t.startsWith("# " & sourceName & ":") or t.startsWith("# nimk ")
+func isBoilerplate(line, sourceName, nimbleName: string): bool =
+  ## Only the two exact comment lines `nimk init` writes are noise. A user
+  ## comment such as `# nimk notes` or `# app.nimk: notes` is real content.
+  line == "# " & sourceName & ": manifest intent." or
+    line == "# nimk renders " & nimbleName &
+           " on the fly for pnak; `nimk nimble` writes it next to this file."
 
 func isTopLevelKey(line, key: string): bool =
-  let t = line.strip
-  if t.len <= key.len or not t.startsWith(key):
+  # Indented `name`/`compiler` lines belong to a task body and pass through.
+  if line.len == 0 or line[0] in {' ', '\t'}:
     return false
-  let rest = t[key.len .. t.len - 1].strip
+  if line.len <= key.len or not line.startsWith(key):
+    return false
+  let rest = line[key.len .. line.len - 1].strip
   rest.startsWith("=") or rest.startsWith(":")
 
 func renderNimbleText*(source: string; text: string): string =
   ## Every top-level statement except the nimk-only keys, verbatim.
   let sourceName = $extractFilename(path(source))
+  let nimbleName =
+    if source.endsWith(".nimk"):
+      sourceName[0 ..< sourceName.len - 5] & ".nimble"
+    else:
+      sourceName
   result = "# Generated from " & sourceName &
            " by nimk. Do not edit; run `nimk nimble` to refresh.\n"
   for line in text.splitLines():
-    var drop = isBoilerplate(line, sourceName)
+    var drop = isBoilerplate(line, sourceName, nimbleName)
     for key in nimkOnlyKeys:
       if isTopLevelKey(line, key):
         drop = true

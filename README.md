@@ -30,10 +30,12 @@ nimk add <git-url|path>           # edit <pkg>.nimk, render .nimble, fetch
 nimk add --link <path>            # local link file in deps/
 nimk remove <name>                # edit <pkg>.nimk, render, re-fetch
 nimk install                      # fetch from nimk.lock.nimble when present
+nimk build [bin]                  # compile the declared bin(s) with nimony
+nimk run [bin] [-- args...]       # build and run one bin
+nimk task [name] [args...]        # list or run a declared task
 nimk nimble                       # keep the generated .nimble on disk
 nimk lock [--check]               # write/verify nimk.lock.nimble
 nimk skills list|install|remove|verify|update
-nimk nimble                       # write the generated .nimble
 nimk doctor
 nimk config
 ```
@@ -56,6 +58,8 @@ requires "nim >= 0.6.5"
 requires "https://github.com/nim-nation/lattice"
 
 bin = @["nimk"]                  # anything .nimble understands passes through
+binDir = "bin"                   # optional; defaults to bin/
+backend = "c"                    # optional; c, l, n, w or j
 task demo, "run it", "nimk install"
 ```
 
@@ -68,8 +72,31 @@ pnak still needs a `.nimble` file, so nimk renders one for each pnak call and
 removes it afterwards (restoring any file that was already there). `nimk
 nimble` writes it permanently; treat it as generated and do not edit it.
 
+`nimk build` compiles each `bin` with `nimony <backend> <src> -o:<binDir>/<bin>`
+(default backend `c`, default output `bin/`). `nimk run` compiles one bin and
+executes it; use `nimk run app -- --flag value` so the program receives its own
+flags. Both accept `--release`, `--backend` and `--bin-dir`; in `build`,
+arguments go to nimony whether they appear before or after `--`, while in `run`
+they go to the program after `--`.
+
+`nimk task` lists the declared tasks and runs one declared `exec`/`echo` body.
+Tasks in a `.nimble` need no toolchain; a `.nimk` manifest needs `nifler` for
+parsing, but not `nimony` or `pnak`. A task body with arbitrary NimScript is
+rejected instead of being evaluated. `nimk run` never runs tasks: use `nimk task
+<name>`.
+
 Global flags: `--json --quiet --yes --no-skills --skills --force --dry-run
---offline --deep --jobs N --deps-dir DIR`.
+--offline --deep --jobs N --deps-dir DIR`. `build` and `run` also accept
+`--release`, `--backend NAME` and `--bin-dir DIR`. `--dry-run` prints the
+planned commands without writing binaries or starting the compiler, binary or
+task command, for `build`/`run`/`task`. Reading a `.nimk` still invokes `nifler`
+and may create a temporary NIF file. `task --quiet` silences nimk's status line
+but never the command output; `task --json` owns stdout and captures the task
+output. `build` rejects `-r`/`--run` (including valued forms) and `-o:`/`--out:`
+compiler arguments: nimk owns the output path (use `binDir`). Library app types
+(`--app:lib`, `--app:staticlib`) are rejected because they do not produce the
+promised executable. `j` produces `.js` and `w` produces `.wasm`; only `c`, `l`,
+and `n` are executable through `nimk run`.
 
 `nimk install` refuses a pre-existing `pnak.nif`: pnak gives it precedence over
 the manifest and, in pnak 0.1.0, drops the project's `srcDir` from
