@@ -174,3 +174,30 @@ Only `<pkg>.nimk` is committed, so a fresh clone has no manifest for
 `pnak fetch` until one is rendered. Before a built `nimk` exists, render it in
 shell (`ci/bootstrap-nimble.sh` in this repository does exactly that). With
 `nimk` available, `nimk nimble` is enough: it needs no toolchain.
+
+## Migrate an existing package
+
+The supported flip is full `.nimk`-only:
+
+1. Copy `<pkg>.nimble` to `<pkg>.nimk` and add `compiler = "nimony"` (a
+   nimk-only key; it is stripped from the rendered `.nimble`). Keep `requires`
+   and metadata identical.
+2. Wrap the package's real checks as tasks (one literal command per task), for
+   example `task check, "static checks", "sh ci/check.sh"` and
+   `task test, "test suite", "sh run-tests.sh"`. `nimk task` runs one declared
+   `exec`/`echo` body; keep complex logic in the shell scripts.
+3. Copy `ci/bootstrap-nimble.sh` (the generic renderer) and make it executable.
+4. Ignore the generated manifest and stop tracking it:
+   `*.nimble` / `!nimk.lock.nimble` in `.gitignore`, then
+   `git rm --cached <pkg>.nimble`.
+5. In CI, render before `pnak fetch`: pass `pre-fetch-cmd: ci/bootstrap-nimble.sh`
+   to `nim-nation/actions/fetch-deps@v1`, and in a clean-clone job run
+   `sh ci/bootstrap-nimble.sh` before `pnak fetch`.
+6. Verify: `sh ci/bootstrap-nimble.sh && nimk doctor && nimk task && sh ci/check.sh`.
+
+Notes: do not add `bin =` for libraries; do not hand-edit `nimony.paths`; keep
+dependency pins unchanged; the rendered `.nimble` is generated (never edit it).
+`nimk convert` (`.nimble -> .nimk`) is planned to automate step 1.
+
+This is the pattern applied across the nim-nation library packages (mass
+adoption).

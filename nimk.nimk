@@ -7,3 +7,9 @@ compiler = "nimony"
 
 requires "nim >= 0.6.5"
 requires "https://github.com/nim-nation/lattice#v0.1.0"
+
+bin = @["nimk"]
+
+task check, "static checks and release build", "sh ci/check.sh"
+task test, "unit and fake toolchain tests", "sh run-tests.sh"
+task bootstrap, "render nimble without a built nimk", "sh ci/bootstrap-nimble.sh"

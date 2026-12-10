@@ -112,3 +112,17 @@ Docs: [how-to](docs/how-to.md), [pnak-first](docs/pnak-first.md),
 [lock](docs/lock.md), [skills](docs/skills.md),
 [toolchain](docs/toolchain.md). An example project lives in
 [examples/hello](examples/hello).
+
+## Status / next steps
+
+- Mass adoption across the nim-nation packages is done (full `.nimk`-only
+  flip per package: `<pkg>.nimk` is the source, `<pkg>.nimble` is rendered for
+  `pnak` and gitignored, CI bootstraps it with `ci/bootstrap-nimble.sh`). The
+  mechanical manifest conversion is still manual; a `nimk convert` command
+  (`.nimble -> .nimk`) is the next step to make migration safe and repeatable.
+- `nimk lock` / `nimk.lock.nimble` mass adoption across packages is still
+  open (pnak resolves from the manifest today; the lock flow is documented in
+  [docs/lock.md](docs/lock.md)).
+- Install: build `bin/nimk` (`nimony c -d:release -o:bin/nimk src/nimk.nim`)
+  and put it on `PATH` (for a local checkout a symlink works:
+  `ln -sf "$(pwd)/bin/nimk" ~/.local/bin/nimk`). Verify with `nimk doctor`.
